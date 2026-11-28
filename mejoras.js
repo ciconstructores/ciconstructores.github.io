@@ -88,6 +88,9 @@
   var campoHtmlOrig = campoHtml; window.campoHtml = function (c) {
     var k = c[0];
     if (k === 'anden' && E.v.encontrada === 'NO') c = [c[0], 'Andén donde debía estar la válvula', c[2], c[3]];
+    if (k === 'sector' && catBarrio()) {
+      return campoHtmlOrig(c).replace('<input ', '<input oninput="mjBarrio(this.value)" ').replace('<p class="error">', '<div id="mj_bar" style="display:grid;gap:6px;margin-top:6px"></div><p class="error">');
+    }
     if (k !== 'idvalvula') return campoHtmlOrig(c);
     var v = E.v.idvalvula || '', cat = catMun();
     if (!cat || E.libre) {
@@ -121,6 +124,21 @@
   window.mjLibre = function () { leerCampos(); E.libre = true; E.mjMun = null; pintar(); var f = $('f_idvalvula'); if (f) f.focus(); };
   window.mjLista = function () { leerCampos(); E.libre = false; pintar(); };
   window.mjSinCodigo = function () { leerCampos(); E.libre = true; E.mjMun = null; E.v.idvalvula = 'SIN CÓDIGO'; pintar(); };
+
+  /* ---------- Barrio con sugerencias del listado ---------- */
+  function catBarrio() {
+    var c = catMun(); if (c) return c;
+    if (tipoActual().campos.some(function (x) { return x[0] === 'municipio'; })) return null;
+    var t = []; Object.keys(CAT).forEach(function (m) { t = t.concat(CAT[m]); }); return t;
+  }
+  window.mjBarrio = function (q) {
+    var cat = catBarrio(), box = $('mj_bar'); if (!cat || !box) return;
+    var n = norm(q), vistos = {}, r = []; if (n.length < 2) { box.innerHTML = ''; return; }
+    cat.forEach(function (x) { var key = x.s + '|' + x.m; if (!vistos[key] && norm(x.s).indexOf(n) >= 0) { vistos[key] = 1; r.push(x); } });
+    window._mjBar = r.slice(0, 6);
+    box.innerHTML = window._mjBar.map(function (x, i) { return '<button type="button" class="btn sec" style="text-align:left;padding:8px 12px" onclick="mjPonBarrio(' + i + ')"><b>' + esc(x.s) + '</b> · ' + esc(x.m) + '</button>'; }).join('');
+  };
+  window.mjPonBarrio = function (i) { var x = window._mjBar[i], f = $('f_sector'); if (f) f.value = x.s; E.v.sector = x.s; var box = $('mj_bar'); if (box) box.innerHTML = ''; };
 
   /* ---------- Al elegir opciones ---------- */
   var elegirOrig = elegir; window.elegir = function (k, v, el) {
