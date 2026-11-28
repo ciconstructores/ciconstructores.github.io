@@ -73,6 +73,7 @@
           if (vf && (k === 'descripcion' || k === 'mz')) return false;
         }
         if (VALIDANDO && OPCIONALES.indexOf(k) >= 0) return false;
+        if (E.tipo === 'POLI' && E.v.encontrada === 'NO' && ['accion', 'estado', 'pintada', 'marcada'].indexOf(k) >= 0) return false;
         return true;
       });
       if (p.n === 'Ubicación') {
