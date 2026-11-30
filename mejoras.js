@@ -27,6 +27,32 @@
     document.body.insertBefore(b, document.body.firstChild);
   }
 
+  /* ---------- Informes: un informe por municipio ---------- */
+  var MJ_MUN = 'FLORIDABLANCA';
+  var runBase = run;
+  window.run = function (fn) {
+    var args = [].slice.call(arguments);
+    if (fn === 'appInformeVivo' && args.length === 2) args.push(MJ_MUN);
+    if (fn === 'appInforme' && args.length === 4) args.push(MJ_MUN);
+    return runBase.apply(null, args);
+  };
+  window.mjMunInf = function (m, el) {
+    MJ_MUN = m;
+    [].forEach.call(document.querySelectorAll('#mj_muninf button'), function (b) { b.classList.toggle('sel', b === el); });
+    var msg = $('inf-msg'); if (msg) msg.innerHTML = '';
+  };
+  var informesOrig = informes; window.informes = function () {
+    var r = informesOrig.apply(this, arguments);
+    var t = document.querySelector('#app .tarjeta');
+    if (t && !$('mj_muninf')) {
+      var d = document.createElement('div'); d.className = 'tarjeta';
+      d.innerHTML = '<h2>Municipio</h2><p class="sub">Cada municipio tiene su propio informe.</p><div class="chips" id="mj_muninf" style="margin-top:12px">' +
+        ['FLORIDABLANCA', 'GUANENTA', 'OCAÑA'].map(function (m) { return '<button type="button" style="font-size:12px;letter-spacing:0;padding-left:4px;padding-right:4px;min-width:0"' + (m === MJ_MUN ? ' class="sel"' : '') + ' onclick="mjMunInf(\'' + m + '\', this)">' + m + '</button>'; }).join('') + '</div>';
+      d.style.marginTop = t.style.marginTop; t.style.marginTop = ''; t.parentNode.insertBefore(d, t);
+    }
+    return r;
+  };
+
   /* ---------- Ajustes a los campos que manda el servidor ---------- */
   function catMun() { return CAT[String(E.v.municipio || '').toUpperCase()] || null; }
   function patchCFG() {
