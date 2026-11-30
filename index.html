@@ -787,7 +787,9 @@ window.addEventListener('appinstalled', function () { $('instalar').hidden = tru
 function instalarApp() { if (!PROMPT) return; PROMPT.prompt(); PROMPT.userChoice.then(function () { PROMPT = null; $('instalar').hidden = true; }); }
 if ('serviceWorker' in navigator && /github\.io$/.test(location.hostname)) { navigator.serviceWorker.register('sw.js').catch(function () {}); }
 try { Object.keys(localStorage).forEach(function (k) { if (/^cic_mem_/.test(k)) localStorage.removeItem(k); }); } catch (e) {}
-cargar();
+</script>
+<script src="mejoras.js?v=20261130c" onerror="cargar()"></script>
+<script>
 </script>
 </body>
 </html>
