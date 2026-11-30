@@ -31,6 +31,7 @@
   function catMun() { return CAT[String(E.v.municipio || '').toUpperCase()] || null; }
   function patchCFG() {
     if (!CFG || CFG._mejoras) return; CFG._mejoras = true;
+    (CFG.extras || []).forEach(function (x) { if (!CFG.tipos.some(function (t) { return t.k === x.k; })) CFG.tipos.push(x); });
     CFG.tipos.forEach(function (t) {
       t.campos = t.campos.map(function (c) {
         if (c[0] === 'anden') return ['anden', 'Andén', 'opciones', ANDENES];
@@ -44,6 +45,9 @@
             Object.keys(CAT).forEach(function (m) { CAT[m].forEach(function (x) { if (x.dm && c[3].indexOf(x.dm) < 0) c[3].push(x.dm); }); });
           }
         });
+      }
+      if (t.k === 'JORN') {
+        t.campos = t.campos.map(function (c) { return c[0] === 'obs' ? ['obs', 'Observaciones (opcional)', 'parrafo'] : c; });
       }
       if (t.k === 'ANOM') {
         var j = t.campos.map(function (c) { return c[0]; }).indexOf('descripcion');
@@ -60,11 +64,16 @@
   };
 
   GRUPO_UBIC.push('tiporep');
+  /* ---------- Fin de jornada (metros del odómetro) ---------- */
+  ICONOS.JORN = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 18a8 8 0 1 1 16 0"/><path d="m12 18 4-5"/><path d="M3 21h18"/></svg>';
+  DESC.JORN = 'Metros recorridos del día';
   /* ---------- Qué campos se muestran según lo elegido ---------- */
   var OPCIONALES = ['detalle'];
+  function opcional(k) { return OPCIONALES.indexOf(k) >= 0 || (E.tipo === 'JORN' && k === 'obs'); }
   var pasosOrig = pasos; window.pasos = function () {
     var ps = pasosOrig.apply(this, arguments);
     ps.forEach(function (p) {
+      if (E.tipo === 'JORN' && p.n === 'Hallazgo') p.n = 'Odómetro';
       p.c = p.c.filter(function (c) {
         var k = c[0];
         if (E.tipo === 'ANOM') {
@@ -72,7 +81,7 @@
           if (!vf && (k === 'causa' || k === 'detalle')) return false;
           if (vf && (k === 'descripcion' || k === 'mz')) return false;
         }
-        if (VALIDANDO && OPCIONALES.indexOf(k) >= 0) return false;
+        if (VALIDANDO && opcional(k)) return false;
         if (E.tipo === 'POLI' && E.v.encontrada === 'NO' && ['accion', 'estado', 'pintada', 'marcada'].indexOf(k) >= 0) return false;
         return true;
       });
@@ -177,6 +186,11 @@
       else if (!/^[PT]\d{2,4}[A-Z]?$/.test(E.v.idvalvula)) m.idvalvula = 'Debe empezar por P o T y seguir con el número. Ej: P0622, T040A';
     }
     if (ks.indexOf('medidor') >= 0 && E.v.medidor && !/^\d{4,12}$/.test(E.v.medidor)) m.medidor = 'Un solo medidor y solo números. Si hay otro medidor, envíalo como "Otro reporte cerca"';
+    if (E.tipo === 'JORN' && ks.indexOf('metros') >= 0) {
+      var mt = String(E.v.metros || '').trim();
+      if (!/^\d{1,6}$/.test(mt)) m.metros = 'Solo el número de metros del odómetro, sin puntos (ej: 8489)';
+      else if (+mt < 50 || +mt > 60000) m.metros = 'Revisa el número: van los METROS del día (ej: 8489 = 8,4 km)';
+    }
     if (ks.indexOf('pv') >= 0 && E.v.pv && !/^\d+([.,]\d+)?$/.test(E.v.pv)) m.pv = 'Solo el número de la lectura (ej: 32)';
     if (ks.indexOf('lat') >= 0 && E.v.lat && E.v.lon) {
       var u = ls('mj_ultcoord');
@@ -220,6 +234,18 @@
     ls('mj_ultcoord', [String(E.v.lat || ''), String(E.v.lon || '')]);
     window._mjEnviando = true;
     return enviarOrig.apply(this, arguments);
+  };
+  var fotosOrig = fotosHtml; window.fotosHtml = function () {
+    var h = fotosOrig.apply(this, arguments);
+    return E.tipo === 'JORN' ? h.replace('Agrega de 1 a 3 fotos del hallazgo.', 'Foto del odómetro donde se vean los metros del día.') : h;
+  };
+  var exitoOrig = exito; window.exito = function (op, pend, rf) {
+    exitoOrig.apply(this, arguments);
+    if (E.tipo !== 'JORN') return;
+    [].forEach.call(document.querySelectorAll('#app .tarjeta.exito > button, #app .tarjeta.exito > p.sub'), function (el) {
+      if (!/inicio\(\)/.test(el.getAttribute('onclick') || '') && !el.querySelector('b')) el.remove();
+    });
+    var h = document.querySelector('#app .tarjeta.exito h2'); if (h && !pend) h.textContent = 'Metros del día registrados';
   };
   var resumenOrig = resumenHtml; window.resumenHtml = function () {
     if (E.tipo === 'ANOM' && E.v.tiporep === 'VISITA FALLIDA') E.v.descripcion = VF_PREF + (E.v.causa || '') + (E.v.detalle ? '. ' + String(E.v.detalle).trim().toUpperCase() : '');
