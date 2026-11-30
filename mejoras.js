@@ -72,6 +72,10 @@
   function opcional(k) { return OPCIONALES.indexOf(k) >= 0 || (E.tipo === 'JORN' && k === 'obs'); }
   var pasosOrig = pasos; window.pasos = function () {
     var ps = pasosOrig.apply(this, arguments);
+    if (E.tipo === 'JORN') {
+      var cj = tipoActual().campos.filter(function (c) { return ['municipio', 'metros', 'obs'].indexOf(c[0]) >= 0 && !(VALIDANDO && c[0] === 'obs'); });
+      return [{ n: 'Metros', c: cj }, { n: 'Enviar', c: [] }];
+    }
     ps.forEach(function (p) {
       if (E.tipo === 'JORN' && p.n === 'Hallazgo') p.n = 'Odómetro';
       p.c = p.c.filter(function (c) {
@@ -204,6 +208,19 @@
   }
   var validarOrig = validar; window.validar = function (p) {
     if (p == null) p = E.paso;
+    if (E.tipo === 'JORN') {
+      [].forEach.call(document.querySelectorAll('.campo.con-error'), function (c) { c.classList.remove('con-error'); var e = c.querySelector('.error'); if (e) e.textContent = ''; });
+      if (p !== 0) return true;
+      var mj = {};
+      if (!E.fecha) mj.fecha = 'Campo obligatorio';
+      if (!E.v.municipio) mj.municipio = 'Campo obligatorio';
+      if (!String(E.v.metros || '').trim()) mj.metros = 'Escribe los metros del recorrido de hoy';
+      if (!Object.keys(mj).length) { VALIDANDO = true; try { mj = extras(0); } finally { VALIDANDO = false; } }
+      var kj = Object.keys(mj); if (!kj.length) return true;
+      kj.forEach(function (k) { marcarError(k, mj[k]); });
+      var fj = $('f_' + kj[0]); if (fj) fj.focus();
+      toast(mj[kj[0]]); return false;
+    }
     VALIDANDO = true; var ok; try { ok = validarOrig(p); } finally { VALIDANDO = false; }
     if (!ok) return false;
     var m = extras(p), ks = Object.keys(m);
@@ -231,13 +248,29 @@
       E.v.mz = '';
     }
     if (E.tipo === 'POLI' && E.v.encontrada === 'NO') { E.v.estado = 'MALO'; E.v.accion = 'CRÍTICO'; E.v.pintada = 'NO'; E.v.marcada = 'NO'; }
-    ls('mj_ultcoord', [String(E.v.lat || ''), String(E.v.lon || '')]);
+    if (E.tipo === 'JORN') { if (POS) { E.v.lat = POS.latitude.toFixed(6); E.v.lon = POS.longitude.toFixed(6); } }
+    else ls('mj_ultcoord', [String(E.v.lat || ''), String(E.v.lon || '')]);
     window._mjEnviando = true;
     return enviarOrig.apply(this, arguments);
   };
   var fotosOrig = fotosHtml; window.fotosHtml = function () {
     var h = fotosOrig.apply(this, arguments);
-    return E.tipo === 'JORN' ? h.replace('Agrega de 1 a 3 fotos del hallazgo.', 'Foto del odómetro donde se vean los metros del día.') : h;
+    return E.tipo === 'JORN' ? '' : h;
+  };
+  var pintarOrig = pintar; window.pintar = function () {
+    if (E.tipo !== 'JORN') return pintarOrig.apply(this, arguments);
+    var ps = pasos(), h = '';
+    pintarPasos();
+    if (E.paso === 0) {
+      h += '<div class="tarjeta"><h2>Fecha</h2><div class="campo"><label for="f_fecha">Fecha del recorrido</label><input id="f_fecha" type="date" value="' + E.fecha + '"><p class="error"></p></div></div>';
+      h += '<div class="tarjeta"><h2>Recorrido del día</h2><p class="sub">Escribe los metros que marca el odómetro al terminar la jornada.</p>' + ps[0].c.map(campoHtml).join('') + '</div>';
+    } else h += '<div class="tarjeta"><h2>Revisa y envía</h2><div class="resumen">' + resumenHtml() + '</div></div>';
+    $('app').innerHTML = '<section class="seccion visible">' + h + '</section>';
+    var fm = $('f_metros'); if (fm) { fm.setAttribute('inputmode', 'numeric'); fm.setAttribute('placeholder', 'Ej: 8489'); }
+    $('nav').hidden = false;
+    $('atras').textContent = E.paso === 0 ? 'Cancelar' : 'Atrás';
+    $('siguiente').textContent = E.paso === ps.length - 1 ? 'Enviar reporte' : 'Siguiente';
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
   var exitoOrig = exito; window.exito = function (op, pend, rf) {
     exitoOrig.apply(this, arguments);
@@ -248,6 +281,7 @@
     var h = document.querySelector('#app .tarjeta.exito h2'); if (h && !pend) h.textContent = 'Metros del día registrados';
   };
   var resumenOrig = resumenHtml; window.resumenHtml = function () {
+    if (E.tipo === 'JORN') return resumenOrig.apply(this, arguments).replace(/<div><span>Fotos<\/span>.*?<\/div>$/, '').replace('<span>Metros recorridos (odómetro)</span><b>' + esc(E.v.metros) + '</b>', '<span>Metros recorridos</span><b>' + esc(E.v.metros) + ' m</b>');
     if (E.tipo === 'ANOM' && E.v.tiporep === 'VISITA FALLIDA') E.v.descripcion = VF_PREF + (E.v.causa || '') + (E.v.detalle ? '. ' + String(E.v.detalle).trim().toUpperCase() : '');
     return resumenOrig.apply(this, arguments);
   };
