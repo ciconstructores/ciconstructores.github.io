@@ -795,7 +795,7 @@
   function redMetrogas(map) {
     const ZR = { oca1: [8.1687, -73.35725, 8.25346, -73.30335], oca2: [8.22966, -73.37335, 8.26341, -73.35839],
       gua1: [6.43841, -73.27322, 6.50747, -73.19817], gua2: [6.50746, -73.20646, 6.62495, -73.10653] };
-    const INICIO_2026 = '2026-12-11', RADIO = 25, HUECO = 900, VEL = 33, PREC = 150;
+    const INICIO_2026 = '2026-12-11', RADIO = 25, HUECO = 900, PIE = 2.2, PREC = 150;   // PIE: m/s (≈8 km/h)
     const ZOOM_MIN = 12, LLAVE = 'cic-red-visible', DIAM = ['3/4"', '1"', '2"', '3"'];
     const C_OK = '#1E9E46', C_PEND = '#F07A12', C_NO = '#9AA3AB';
     let visible = true; try { visible = localStorage.getItem(LLAVE) !== '0'; } catch {}
@@ -834,7 +834,7 @@
     async function avance(clave, R) {
       const hecho = new Set(), H = hoy();
       for (let d = INICIO_2026; d <= H; d = sumar(d, 1)) {
-        const llave = `cic-avance:${clave}:${d}`;
+        const llave = `cic-avance2:${clave}:${d}`;
         let lista = null;
         if (d < H) { try { lista = JSON.parse(localStorage.getItem(llave)); } catch {} }
         if (!lista) {
@@ -842,9 +842,10 @@
           const porTec = new Map(), out = new Set();
           (resp.reportes || []).forEach(([id, , ep, la, lo, pr]) => { if (pr != null && pr > PREC) return; (porTec.get(id) || porTec.set(id, []).get(id)).push([ep, R.P(la, lo)]); });
           porTec.forEach(r => { r.sort((a, b) => a[0] - b[0]);
-            r.forEach((x, k) => { cubrir(R, x[1], x[1], out);
-              if (k) { const y = r[k - 1], dt = x[0] - y[0], dm = Math.hypot(x[1][0] - y[1][0], x[1][1] - y[1][1]);
-                if (dt > 0 && dt <= HUECO && dm / dt <= VEL) cubrir(R, y[1], x[1], out); } }); });
+            const vel = j => { const y = r[j], x = r[j + 1]; if (!y || !x) return Infinity; const dt = x[0] - y[0];
+              return dt > 0 && dt <= HUECO ? Math.hypot(x[1][0] - y[1][0], x[1][1] - y[1][1]) / dt : Infinity; };
+            r.forEach((x, k) => { if (Math.min(vel(k - 1), vel(k)) <= PIE) cubrir(R, x[1], x[1], out);   // solo caminando (en moto no)
+              if (k && vel(k - 1) <= PIE) cubrir(R, r[k - 1][1], x[1], out); }); });
           lista = [...out];
           if (d < H) try { localStorage.setItem(llave, JSON.stringify(lista)); } catch {}
         }
