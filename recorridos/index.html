@@ -789,16 +789,75 @@
   });
 
   /* ===== Capas del mapa ===== */
-  /* ===== Red Metrogas y poliválvulas (planos de reseguimiento 2026, guardados en Supabase Storage, bucket privado «red») ===== */
+  /* ===== Red Metrogas 2026 y poliválvulas (planos RESEGUIMIENTO 2026; Supabase Storage, bucket privado «red») =====
+     Solo cuenta la red del programa 2026 (la que el plano marca «por reseguir»). Verde = ya recorrida con el GPS de los
+     técnicos desde INICIO_2026 (punto medio del tramo a ≤ 25 m del trazo); naranja = pendiente; gris = no entra en 2026. */
   function redMetrogas(map) {
     const ZR = { oca1: [8.1687, -73.35725, 8.25346, -73.30335], oca2: [8.22966, -73.37335, 8.26341, -73.35839],
       gua1: [6.43841, -73.27322, 6.50747, -73.19817], gua2: [6.50746, -73.20646, 6.62495, -73.10653] };
-    const ZOOM_MIN = 13, LLAVE = 'cic-red-visible';
+    const INICIO_2026 = '2026-12-11', RADIO = 25, HUECO = 900, VEL = 33, PREC = 150;
+    const ZOOM_MIN = 12, LLAVE = 'cic-red-visible', DIAM = ['3/4"', '1"', '2"', '3"'];
+    const C_OK = '#1E9E46', C_PEND = '#F07A12', C_NO = '#9AA3AB';
     let visible = true; try { visible = localStorage.getItem(LLAVE) !== '0'; } catch {}
     if (!map.getPane('red')) { map.createPane('red'); map.getPane('red').style.zIndex = 350; }
     const lienzo = L.canvas({ pane: 'red', padding: 0.3 });
-    const grupo = L.layerGroup(), cargadas = {};
-    const DIAM = ['3/4"', '1"', '2"', '3"'];
+    const grupo = L.layerGroup(), cargadas = {}, redes = {};
+    let estadoTxt = null;
+    const hoy = () => new Date(Date.now() - 5 * 3600e3).toISOString().slice(0, 10);
+    const sumar = (d, n) => { const f = new Date(d + 'T00:00:00Z'); f.setUTCDate(f.getUTCDate() + n); return f.toISOString().slice(0, 10); };
+    function prep(j) {
+      let la = 0, lo = 0, n = 0; j.tramos.forEach(t => { la += t[3]; lo += t[4]; n++; });
+      const lat0 = la / n, lon0 = lo / n, kx = Math.cos(lat0 * Math.PI / 180) * 111320, ky = 110574;
+      const P = (a, b) => [(b - lon0) * kx, (a - lat0) * ky];
+      const rej = new Map(), C = 60;
+      const tr = j.tramos.map((t, i) => {
+        const pts = []; for (let k = 3; k < t.length; k += 2) pts.push([t[k], t[k + 1]]);
+        const m = pts[Math.floor(pts.length / 2)], a = pts[Math.floor((pts.length - 1) / 2)];
+        const medio = P((m[0] + a[0]) / 2, (m[1] + a[1]) / 2);
+        const x = { i, d: t[0], va2026: t[1] !== 1, m: t[2], pts, medio, ok: false };
+        if (x.va2026) { const k = Math.floor(medio[0] / C) + ',' + Math.floor(medio[1] / C); (rej.get(k) || rej.set(k, []).get(k)).push(x); }
+        return x;
+      });
+      return { j, P, rej, C, tr };
+    }
+    function cubrir(R, a, b, out) {
+      const C = R.C, dx = b[0] - a[0], dy = b[1] - a[1], L2 = dx * dx + dy * dy;
+      for (let x = Math.floor((Math.min(a[0], b[0]) - RADIO) / C); x <= Math.floor((Math.max(a[0], b[0]) + RADIO) / C); x++)
+        for (let y = Math.floor((Math.min(a[1], b[1]) - RADIO) / C); y <= Math.floor((Math.max(a[1], b[1]) + RADIO) / C); y++) {
+          const l = R.rej.get(x + ',' + y); if (!l) continue;
+          for (const t of l) { if (out.has(t.i)) continue; const p = t.medio;
+            let f = L2 ? ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / L2 : 0; f = Math.max(0, Math.min(1, f));
+            if (Math.hypot(p[0] - a[0] - f * dx, p[1] - a[1] - f * dy) <= RADIO) out.add(t.i); }
+        }
+    }
+    // avance 2026 con el GPS: un día ya pasado se guarda en este navegador; hoy se vuelve a calcular
+    async function avance(clave, R) {
+      const hecho = new Set(), H = hoy();
+      for (let d = INICIO_2026; d <= H; d = sumar(d, 1)) {
+        const llave = `cic-avance:${clave}:${d}`;
+        let lista = null;
+        if (d < H) { try { lista = JSON.parse(localStorage.getItem(llave)); } catch {} }
+        if (!lista) {
+          let resp; try { resp = await rpc('recorridos_dia', { p_dia: d }); } catch (e) { return null; }   // sin permiso de recorridos: no se pinta avance
+          const porTec = new Map(), out = new Set();
+          (resp.reportes || []).forEach(([id, , ep, la, lo, pr]) => { if (pr != null && pr > PREC) return; (porTec.get(id) || porTec.set(id, []).get(id)).push([ep, R.P(la, lo)]); });
+          porTec.forEach(r => { r.sort((a, b) => a[0] - b[0]);
+            r.forEach((x, k) => { cubrir(R, x[1], x[1], out);
+              if (k) { const y = r[k - 1], dt = x[0] - y[0], dm = Math.hypot(x[1][0] - y[1][0], x[1][1] - y[1][1]);
+                if (dt > 0 && dt <= HUECO && dm / dt <= VEL) cubrir(R, y[1], x[1], out); } }); });
+          lista = [...out];
+          if (d < H) try { localStorage.setItem(llave, JSON.stringify(lista)); } catch {}
+        }
+        lista.forEach(i => hecho.add(i));
+      }
+      return hecho;
+    }
+    function resumen() {
+      if (!estadoTxt) return;
+      const rs = Object.values(redes); if (!rs.length) { estadoTxt.textContent = ''; return; }
+      estadoTxt.innerHTML = rs.map(R => { const v = R.tr.filter(t => t.va2026), tot = v.reduce((s, t) => s + t.m, 0), ok = v.filter(t => t.ok).reduce((s, t) => s + t.m, 0);
+        return `<b>${R.j.nombre}</b>: ${(ok / 1000).toFixed(1)} de ${(tot / 1000).toFixed(1)} km 2026 (${tot ? Math.round(ok / tot * 100) : 0} %)`; }).join(' · ');
+    }
     async function cargar(clave) {
       if (cargadas[clave]) return; cargadas[clave] = 1;
       try {
@@ -809,17 +868,19 @@
           if (!r.ok) throw new Error('HTTP ' + r.status);
           j = await r.json(); break;
         }
-        const g = L.layerGroup();
-        j.tramos.forEach(t => {
-          const pts = []; for (let k = 3; k < t.length; k += 2) pts.push([t[k], t[k + 1]]);
-          L.polyline(pts, { renderer: lienzo, pane: 'red', color: t[1] === 1 ? '#1E9E46' : '#F07A12', weight: 3, opacity: 0.8 })
-            .bindTooltip(`${t[1] === 1 ? '✔ Reseguido (2025)' : '⏳ Por reseguir 2026'} · Ø${DIAM[t[0]] || ''} · ${Math.round(t[2])} m`, { sticky: true }).addTo(g);
+        const R = prep(j), g = L.layerGroup(), lineas = [];
+        R.tr.forEach(t => {
+          const l = L.polyline(t.pts, { renderer: lienzo, pane: 'red', color: t.va2026 ? C_PEND : C_NO, weight: t.va2026 ? 3 : 1.5, opacity: t.va2026 ? 0.85 : 0.5 })
+            .bindTooltip(() => `${!t.va2026 ? 'No entra en 2026' : t.ok ? '✔ Reseguido en 2026 (GPS)' : '⏳ Pendiente 2026'} · Ø${DIAM[t.d] || ''} · ${Math.round(t.m)} m`, { sticky: true }).addTo(g);
+          lineas.push(l);
         });
         (j.valvulas || []).forEach(([tipo, cod, lat, lon]) => {
-          L.circleMarker([lat, lon], { pane: 'red', renderer: lienzo, radius: 5, weight: 1.2, color: tipo ? '#3D0000' : '#1A1A1A', fillColor: tipo ? '#E60000' : '#FFE600', fillOpacity: 1 })
+          L.circleMarker([lat, lon], { pane: 'red', renderer: lienzo, radius: 5, weight: 1.2, color: '#1A1A1A', fillColor: tipo ? '#E60000' : '#FFE600', fillOpacity: 1 })
             .bindTooltip(`<b>${cod || 'Sin código'}</b><br>Poliválvula de ${tipo ? 'troncal' : 'anillo'} · ${j.nombre}`, { direction: 'top', offset: [0, -4] }).addTo(g);
         });
-        g.addTo(grupo);
+        g.addTo(grupo); redes[clave] = R; resumen();
+        const hecho = await avance(clave, R);
+        if (hecho) { R.tr.forEach((t, k) => { if (t.va2026 && hecho.has(t.i)) { t.ok = true; lineas[k].setStyle({ color: C_OK }); } }); resumen(); }
       } catch (e) { delete cargadas[clave]; console.warn('Red Metrogas ' + clave + ': ' + e.message); }
     }
     function revisar() {
@@ -832,21 +893,24 @@
     const IR = [['Ocaña', [8.2405, -73.3530], 15], ['San Gil', [6.5530, -73.1330], 15], ['Socorro', [6.4680, -73.2600], 15]];
     const Boton = L.Control.extend({ options: { position: 'bottomleft' }, onAdd() {
       const caja = L.DomUtil.create('div', 'cic-red-caja');
-      caja.style.cssText = 'display:flex;flex-wrap:wrap;gap:5px;align-items:center;background:rgba(255,255,255,.95);padding:6px;border-radius:10px;box-shadow:0 1px 6px rgba(0,0,0,.25);font:600 12px system-ui,sans-serif;max-width:calc(100vw - 30px)';
+      caja.style.cssText = 'display:flex;flex-wrap:wrap;gap:5px;align-items:center;background:rgba(255,255,255,.95);padding:6px;border-radius:10px;box-shadow:0 1px 6px rgba(0,0,0,.25);font:600 12px system-ui,sans-serif;max-width:min(560px,calc(100vw - 30px))';
       const est = 'font:600 12px system-ui,sans-serif;padding:6px 10px;border-radius:7px;border:1px solid rgba(0,0,0,.2);cursor:pointer;background:#fff;color:#0B2338;min-height:32px';
       const d = L.DomUtil.create('button', 'cic-red-btn', caja);
-      d.type = 'button'; d.title = 'Mostrar u ocultar la red de Metrogas y las poliválvulas'; d.style.cssText = est;
-      const pintar = () => { d.innerHTML = `<span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:#FFE600;border:1px solid #222;margin-right:5px;vertical-align:-1px"></span>Red y válvulas: ${visible ? 'sí' : 'no'}`; d.style.background = visible ? '#fff' : '#e8e8e8'; d.setAttribute('aria-pressed', String(visible)); };
+      d.type = 'button'; d.title = 'Mostrar u ocultar la red 2026 y las poliválvulas'; d.style.cssText = est;
+      const pintar = () => { d.innerHTML = `<span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:#FFE600;border:1px solid #222;margin-right:5px;vertical-align:-1px"></span>Red 2026: ${visible ? 'sí' : 'no'}`; d.style.background = visible ? '#fff' : '#e8e8e8'; d.setAttribute('aria-pressed', String(visible)); };
       pintar();
       d.addEventListener('click', () => { visible = !visible; try { localStorage.setItem(LLAVE, visible ? '1' : '0'); } catch {} pintar(); revisar(); });
-      const ley = L.DomUtil.create('div', '', caja);
-      ley.style.cssText = 'flex-basis:100%;display:flex;gap:10px;flex-wrap:wrap;font-weight:500;color:#333;padding:0 2px';
-      ley.innerHTML = '<span><i style="display:inline-block;width:16px;height:4px;background:#1E9E46;vertical-align:middle;margin-right:4px"></i>Reseguido (2025)</span><span><i style="display:inline-block;width:16px;height:4px;background:#F07A12;vertical-align:middle;margin-right:4px"></i>Por reseguir 2026</span><span><i style="display:inline-block;width:9px;height:9px;border-radius:50%;background:#FFE600;border:1px solid #222;vertical-align:-1px;margin-right:3px"></i>Poliválvula anillo</span><span><i style="display:inline-block;width:9px;height:9px;border-radius:50%;background:#E60000;border:1px solid #222;vertical-align:-1px;margin-right:3px"></i>troncal</span>';
       const t = L.DomUtil.create('span', '', caja); t.textContent = 'Ver red en:'; t.style.cssText = 'margin-left:4px;color:#555';
       IR.forEach(([nombre, c, z]) => {
         const x = L.DomUtil.create('button', 'cic-red-ir', caja); x.type = 'button'; x.textContent = nombre; x.style.cssText = est.replace('background:#fff', 'background:#E3EEF8');
         x.addEventListener('click', () => { if (!visible) { visible = true; try { localStorage.setItem(LLAVE, '1'); } catch {} pintar(); } map.setView(c, z); revisar(); });
       });
+      const ley = L.DomUtil.create('div', '', caja);
+      ley.style.cssText = 'flex-basis:100%;display:flex;gap:10px;flex-wrap:wrap;font-weight:500;color:#333;padding:0 2px';
+      const sw = (c, h) => `<i style="display:inline-block;width:16px;height:${h}px;background:${c};vertical-align:middle;margin-right:4px"></i>`;
+      const pt = c => `<i style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${c};border:1px solid #222;vertical-align:-1px;margin-right:3px"></i>`;
+      ley.innerHTML = `<span>${sw(C_OK, 4)}Reseguido 2026</span><span>${sw(C_PEND, 4)}Pendiente 2026</span><span>${sw(C_NO, 2)}No entra en 2026</span><span>${pt('#FFE600')}Válvula anillo</span><span>${pt('#E60000')}troncal</span>`;
+      estadoTxt = L.DomUtil.create('div', '', caja); estadoTxt.style.cssText = 'flex-basis:100%;font-weight:500;color:#0B2338;padding:0 2px'; resumen();
       L.DomEvent.disableClickPropagation(caja); L.DomEvent.disableScrollPropagation(caja);
       return caja; } });
     new Boton().addTo(map);
