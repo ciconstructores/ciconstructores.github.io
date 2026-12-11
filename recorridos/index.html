@@ -858,20 +858,24 @@
       estadoTxt.innerHTML = rs.map(R => { const v = R.tr.filter(t => t.va2026), tot = v.reduce((s, t) => s + t.m, 0), ok = v.filter(t => t.ok).reduce((s, t) => s + t.m, 0);
         return `<b>${R.j.nombre}</b>: ${(ok / 1000).toFixed(1)} de ${(tot / 1000).toFixed(1)} km 2026 (${tot ? Math.round(ok / tot * 100) : 0} %)`; }).join(' · ');
     }
+    let informes = null;
+    async function descargar(nombre) {
+      for (let i = 0; ; i++) {
+        const r = await fetch(`${SUPABASE.url}/storage/v1/object/authenticated/red/${nombre}.json`, { cache: 'no-store', headers: { apikey: SUPABASE.clave, Authorization: 'Bearer ' + await Sesion.token(i > 0) } });
+        if (r.status === 401 && !i) continue;
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.json();
+      }
+    }
+    const fTxt = f => f ? `${f.slice(8, 10)}/${f.slice(5, 7)}` : '';
     async function cargar(clave) {
       if (cargadas[clave]) return; cargadas[clave] = 1;
       try {
-        let j;
-        for (let i = 0; ; i++) {
-          const r = await fetch(`${SUPABASE.url}/storage/v1/object/authenticated/red/${clave}.json`, { headers: { apikey: SUPABASE.clave, Authorization: 'Bearer ' + await Sesion.token(i > 0) } });
-          if (r.status === 401 && !i) continue;
-          if (!r.ok) throw new Error('HTTP ' + r.status);
-          j = await r.json(); break;
-        }
+        const j = await descargar(clave);
         const R = prep(j), g = L.layerGroup(), lineas = [];
         R.tr.forEach(t => {
           const l = L.polyline(t.pts, { renderer: lienzo, pane: 'red', color: t.va2026 ? C_PEND : C_NO, weight: t.va2026 ? 3 : 1.5, opacity: t.va2026 ? 0.85 : 0.5 })
-            .bindTooltip(() => `${!t.va2026 ? 'No entra en 2026' : t.ok ? '✔ Reseguido en 2026 (GPS)' : '⏳ Pendiente 2026'} · Ø${DIAM[t.d] || ''} · ${Math.round(t.m)} m`, { sticky: true }).addTo(g);
+            .bindTooltip(() => `${!t.va2026 ? 'No entra en 2026' : t.gps ? '✔ Reseguido 2026 (GPS)' : t.inf ? `✔ Reseguido 2026 · informe del ${fTxt(t.inf)} (ubicación estimada)` : '⏳ Pendiente 2026'} · Ø${DIAM[t.d] || ''} · ${Math.round(t.m)} m`, { sticky: true }).addTo(g);
           lineas.push(l);
         });
         (j.valvulas || []).forEach(([tipo, cod, lat, lon]) => {
@@ -879,8 +883,13 @@
             .bindTooltip(`<b>${cod || 'Sin código'}</b><br>Poliválvula de ${tipo ? 'troncal' : 'anillo'} · ${j.nombre}`, { direction: 'top', offset: [0, -4] }).addTo(g);
         });
         g.addTo(grupo); redes[clave] = R; resumen();
+        // 1) lo ya reportado en los informes CIC (estimado por tramo con los metros por día y diámetro)
+        const inf = await (informes ||= descargar('avance_informes').catch(() => ({})));
+        (inf[clave] || []).forEach(([i, f]) => { const t = R.tr[i]; if (t && t.va2026) { t.ok = true; t.inf = f; lineas[i].setStyle({ color: C_OK }); } });
+        resumen();
+        // 2) lo que marca el GPS de los técnicos desde el 11/12
         const hecho = await avance(clave, R);
-        if (hecho) { R.tr.forEach((t, k) => { if (t.va2026 && hecho.has(t.i)) { t.ok = true; lineas[k].setStyle({ color: C_OK }); } }); resumen(); }
+        if (hecho) { R.tr.forEach((t, k) => { if (t.va2026 && hecho.has(t.i)) { t.ok = true; t.gps = true; lineas[k].setStyle({ color: C_OK }); } }); resumen(); }
       } catch (e) { delete cargadas[clave]; console.warn('Red Metrogas ' + clave + ': ' + e.message); }
     }
     function revisar() {
