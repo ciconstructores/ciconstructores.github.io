@@ -1,0 +1,1265 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<title>CIC · Recorridos de los técnicos</title>
+<!--
+  RECORRIDOS DE LOS TÉCNICOS
+  Página independiente (un solo archivo). Con el historial de posiciones de un día, arma por técnico:
+    · Indicadores: km recorridos, paradas, paradas en órdenes, tiempo en movimiento, tiempo detenido y jornada.
+    · Mapa con el recorrido por las calles (color = hora del día), las paradas numeradas y un reproductor del día.
+    · Bitácora del día (paradas, tramos en camino y huecos sin señal); clic en una fila la muestra en el mapa.
+    · Botón Excel: la bitácora y los puntos tal como llegaron, en un .xlsx con dos hojas.
+  Reglas (en la CONFIGURACIÓN del <script>): parada = 10 min o más dentro de 120 m; «en una orden» = a menos de 100 m de
+  una orden; sin reportes más de 15 min en camino (o 30 min quieto) = «sin señal»; se ignoran puntos con error > 150 m.
+
+  CÓMO CONECTARLO A TUS DATOS
+  · Con Supabase (lo de «2. BASE DE DATOS (SUPABASE)\1. instalar.sql»): llena SUPABASE.url y SUPABASE.clave (la clave
+    PÚBLICA) en el <script>. La página pide correo y contraseña (usuarios de usuarios_mapa con ve_recorridos = true), lee
+    la función recorridos_dia(p_dia) y guarda los tramos por calles con guardar_calles_recorrido(). Con url y clave
+    vacías, muestra un día de EJEMPLO (técnicos ficticios).
+  · Con otra base o API: reemplaza las funciones marcadas como DATOS en el <script>:
+  1) obtenerRecorridosDia(dia)  ·  dia = 'AAAA-MM-DD' (hora de Colombia). Debe devolver:
+       {
+         dia: '2026-12-09',
+         dias: ['2026-12-09', '2026-12-08', …],     // días que tienen datos (del más nuevo al más viejo)
+         reportes: [                                 // TODOS los reportes de ese día, de todos los técnicos
+           // [id del técnico, nombre, fecha en segundos epoch, lat, lon, precisión (m), batería (%), cargando, dirección]
+           ['t1', 'Nombre Apellido', 1765285200, 10.40856, -75.52153, 19, 100, true, 'Barrio, Ciudad'], …
+         ],
+         calles: [ { tecnico: 't1', clave: '…', puntos: [[lat, lon, segundos del día], …] }, … ]  // ver 2)
+       }
+  2) Por las calles: cada tramo entre paradas se ajusta a las vías con OSRM (servidor público, sin clave; solo se le envían
+     coordenadas y horas). El resultado se le pasa a guardarCalles(tecnico, dia, clave, puntos) para guardarlo en tu base y
+     devolverlo en «calles» la próxima vez (así no se vuelve a consultar). Si no lo guardas, se consulta cada vez.
+  3) obtenerOrdenes()  ·  opcional: tus puntos de trabajo [{ ot, tipo, barrio, loc, lat, lon }]. Con ellos cada parada dice
+     si fue en una orden. Sin órdenes, todas las paradas salen como «sin orden».
+  Con los datos de ejemplo no se consulta OSRM: los tramos de ejemplo ya vienen ajustados.
+
+  Librerías: Leaflet 1.9.4 (CDN con verificación de integridad) y fuentes de Google. Fondo del mapa: Esri World Topo Map
+  (sin clave de API). Necesita internet para el mapa; los datos de ejemplo (técnicos ficticios) van dentro del archivo.
+-->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500;600;700&family=Fira+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+  integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="anonymous" referrerpolicy="no-referrer">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+  integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+<style>
+  /* ===== Página ===== */
+  *{box-sizing:border-box;}
+  html,body{margin:0;}
+  body{font:14px/1.45 'Fira Sans',system-ui,sans-serif;color:#1B2A33;background:#E9F0F7;min-height:100vh;}
+  /* fondo de color quieto (sin animación ni desenfoque: así no baja la fluidez en equipos con gráficos sencillos) */
+  body::before{content:'';position:fixed;inset:-20%;z-index:-1;pointer-events:none;
+    background:
+      radial-gradient(38% 44% at 16% 22%, rgba(0,168,228,.60), transparent 70%),
+      radial-gradient(36% 40% at 84% 16%, rgba(133,17,99,.32), transparent 70%),
+      radial-gradient(44% 50% at 72% 80%, rgba(0,154,150,.45), transparent 70%),
+      radial-gradient(34% 40% at 24% 86%, rgba(183,195,0,.30), transparent 70%),
+      radial-gradient(50% 55% at 50% 48%, rgba(0,86,148,.22), transparent 75%);}
+  button,select,input{font-family:inherit;}
+  button{cursor:pointer;}
+  :focus-visible{outline:2px solid #005694;outline-offset:2px;}
+  #recorridos{padding:16px;}
+  .btn-export{display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:38px;padding:8px 14px;
+    border:1px solid #005694;border-radius:999px;background:#005694;color:#fff;font-size:13px;font-weight:600;
+    transition:background-color .15s ease,border-color .15s ease;}
+  .btn-export:hover:not(:disabled){background:#003C68;border-color:#003C68;}
+  .btn-export:disabled{opacity:.45;cursor:not-allowed;}
+  .btn-export svg{width:15px;height:15px;flex:none;}
+  .leaflet-tooltip.pt-tip{font:12px/1.35 'Fira Sans',sans-serif;border:0;border-radius:8px;padding:5px 9px;color:#0B2338;box-shadow:0 6px 18px rgba(0,30,60,.25);}
+
+  /* ===== Recorridos (sin desenfoques ni sombras en los marcadores, para que el mapa vaya fluido) ===== */
+  #recorridos{--rec-azul:#005694;--rec-tinta:#0B2338;--rec-suave:#4F6475;}
+  .rec-barra{display:flex;align-items:center;gap:10px 14px;flex-wrap:wrap;background:rgba(255,255,255,.9);border:1px solid rgba(255,255,255,.9);
+    border-radius:18px;padding:10px 12px;margin-bottom:14px;box-shadow:0 10px 30px rgba(0,64,110,.10);}
+  .rec-tit{display:flex;align-items:center;gap:10px;margin-right:4px;}
+  .rec-tit .rec-ico{width:38px;height:38px;border-radius:12px;display:grid;place-items:center;color:#fff;background:linear-gradient(135deg,#005694,#00A8E4);flex:none;}
+  .rec-tit .rec-ico svg{width:20px;height:20px;}
+  .rec-tit h1{margin:0;font:700 17px/1.1 'Space Grotesk','Fira Sans',sans-serif;color:var(--rec-tinta);}
+  .rec-tit small{font-size:12px;color:var(--rec-suave);}
+  .rec-seg{display:inline-flex;padding:3px;border-radius:999px;background:#EEF3F7;}
+  .rec-seg button{border:0;background:none;border-radius:999px;padding:6px 13px;min-height:32px;font:600 12.5px 'Fira Sans',sans-serif;color:var(--rec-suave);}
+  .rec-seg button.on{background:#fff;color:var(--rec-azul);box-shadow:0 2px 6px rgba(0,64,110,.14);}
+  .rec-seg button:disabled{opacity:.5;cursor:default;}
+  .rec-fecha{position:relative;display:inline-flex;align-items:center;gap:2px;border:1px solid rgba(0,86,148,.18);border-radius:999px;background:#fff;padding:2px;}
+  .rec-fecha > button{width:30px;height:30px;border:0;border-radius:50%;background:none;color:var(--rec-azul);font:700 16px/1 'Fira Sans',sans-serif;}
+  .rec-fecha > button:hover:not(:disabled){background:#EEF3F7;}
+  .rec-fecha > button:disabled{opacity:.3;cursor:default;}
+  .rec-fecha > button.rec-dia{width:auto;border-radius:999px;display:inline-flex;align-items:center;gap:7px;padding:0 8px;border:0;background:none;font:600 13px 'Fira Sans',sans-serif;color:var(--rec-tinta);white-space:nowrap;min-height:30px;}
+  .rec-fecha .rec-dia svg{width:15px;height:15px;color:var(--rec-azul);}
+  .rec-fecha .rec-dia em{font-style:normal;font-size:11px;font-weight:700;color:#fff;background:#00A8E4;border-radius:999px;padding:1px 7px;}
+  .rec-fecha input{position:absolute;left:34px;bottom:0;width:1px;height:1px;opacity:0;pointer-events:none;border:0;padding:0;}
+  .rec-tec-sel{display:inline-flex;align-items:center;gap:6px;border:1px solid rgba(0,86,148,.18);border-radius:999px;background:#fff;padding:3px 4px 3px 3px;}
+  .rec-tec-sel select{border:0;background:none;font:600 13px 'Fira Sans',sans-serif;color:var(--rec-tinta);max-width:300px;min-height:30px;cursor:pointer;}
+  .rec-tec-sel > button{width:28px;height:28px;border:0;border-radius:50%;background:none;color:var(--rec-azul);font:700 15px/1 'Fira Sans',sans-serif;}
+  .rec-tec-sel > button:hover:not(:disabled){background:#EEF3F7;}
+  .rec-tec-sel > button:disabled{opacity:.3;cursor:default;}
+  .rec-av{width:28px;height:28px;border-radius:50%;flex:none;display:grid;place-items:center;background:var(--c,#00406E);color:#fff;font:700 11px/1 'Fira Sans',sans-serif;letter-spacing:.3px;box-sizing:border-box;}
+  .rec-der{margin-left:auto;display:flex;align-items:center;gap:8px;flex-wrap:wrap;}
+  .rec-nota{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--rec-suave);max-width:330px;line-height:1.3;}
+  .rec-nota svg{width:15px;height:15px;flex:none;color:#851163;}
+  .rec-btn2{display:inline-flex;align-items:center;gap:6px;min-height:38px;padding:8px 13px;border:1px solid rgba(0,86,148,.22);border-radius:999px;background:#fff;color:var(--rec-azul);font:600 13px 'Fira Sans',sans-serif;}
+  .rec-btn2 svg{width:15px;height:15px;}
+  .rec-btn2:hover{border-color:var(--rec-azul);}
+  .rec-kpis{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:10px;margin-bottom:14px;}
+  .rec-kpi{background:rgba(255,255,255,.78);border:1px solid rgba(255,255,255,.88);border-radius:18px;padding:11px 14px;box-shadow:0 10px 30px rgba(0,64,110,.10);min-width:0;}
+  .rec-kpi span{display:flex;align-items:center;gap:6px;font:600 10.5px 'Fira Sans',sans-serif;text-transform:uppercase;letter-spacing:.06em;color:var(--rec-suave);}
+  .rec-kpi span i{width:9px;height:9px;border-radius:3px;background:var(--c,#005694);}
+  .rec-kpi b{display:block;font:700 26px/1.15 'Space Grotesk',sans-serif;letter-spacing:-.5px;margin-top:5px;color:var(--rec-tinta);white-space:nowrap;}
+  .rec-kpi b small{font:600 14px 'Fira Sans',sans-serif;letter-spacing:0;}
+  .rec-kpi > small{display:block;font-size:11.5px;color:var(--rec-suave);margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .rec-card{background:rgba(255,255,255,.78);border:1px solid rgba(255,255,255,.88);border-radius:22px;box-shadow:0 10px 30px rgba(0,64,110,.10);padding:14px;min-width:0;}
+  .rec-card h2,.rec-card h3{margin:0 0 2px;font:700 16px 'Space Grotesk',sans-serif;color:var(--rec-tinta);}
+  .rec-card .rec-sub{font-size:12px;color:var(--rec-suave);margin:0 0 10px;}
+  .rec-a{display:grid;grid-template-columns:minmax(0,1fr) 390px;gap:14px;}
+  .rec-a > .rec-card:first-child{display:flex;flex-direction:column;}
+  .rec-mapa{position:relative;flex:1;min-height:700px;border-radius:16px;overflow:hidden;border:1px solid rgba(0,64,110,.10);background:#E8EEF2;}
+  .rec-mapa .leaflet-container{height:100%;width:100%;font-family:'Fira Sans',sans-serif;}
+  .rec-toggle{position:absolute;right:56px;top:12px;z-index:500;display:flex;gap:6px;}
+  .rec-toggle button{border:1px solid rgba(0,86,148,.2);background:rgba(255,255,255,.95);color:var(--rec-azul);border-radius:999px;padding:6px 12px;min-height:32px;font:600 12px 'Fira Sans',sans-serif;}
+  .rec-toggle button.on{background:#0B2338;color:#fff;border-color:#0B2338;}
+  .rec-calles{position:absolute;left:50%;top:12px;transform:translateX(-50%);z-index:500;display:inline-flex;align-items:center;gap:8px;background:rgba(255,255,255,.96);
+    border-radius:999px;padding:6px 12px;font:600 12px 'Fira Sans',sans-serif;color:var(--rec-suave);box-shadow:0 4px 14px rgba(0,40,80,.16);white-space:nowrap;}
+  .rec-calles i{width:10px;height:10px;border-radius:50%;border:2px solid #00A8E4;border-right-color:transparent;animation:recGira .8s linear infinite;}
+  .rec-calles[hidden]{display:none;}
+  .rec-calles.aviso{color:#8A6100;}
+  .rec-calles.aviso i{display:none;}
+  @keyframes recGira{to{transform:rotate(360deg)}}
+  .rec-pin{background:none;border:0;}
+  .rec-pin-n{display:grid;place-items:center;width:26px;height:26px;border-radius:50%;box-sizing:border-box;background:var(--c);border:2.5px solid #fff;color:#fff;
+    font:700 12px/1 'Space Grotesk','Fira Sans',sans-serif;outline:1px solid rgba(0,0,0,.18);}
+  .rec-pin-n svg{width:13px;height:13px;}
+  .rec-pin-n.sel{outline:3px solid rgba(0,168,228,.55);}
+  .rec-flecha{background:none;border:0;}
+  .rec-flecha i{display:block;width:14px;height:14px;transform:rotate(var(--r));}
+  .rec-flecha svg{width:14px;height:14px;display:block;}
+  .rec-tec{background:none;border:0;}
+  .rec-tec-p{position:relative;width:40px;height:40px;}
+  .rec-tec-p .rec-av{position:absolute;inset:0;width:40px;height:40px;font-size:13px;border:3px solid var(--tc,#00A8E4);outline:2px solid #fff;}
+  .rec-tec-p::before{content:'';position:absolute;inset:0;border-radius:50%;background:var(--tc,#00A8E4);opacity:0;}
+  .rec-tec-p.mueve::before{animation:recPulso 1.8s ease-out infinite;}
+  .rec-tec-p.sin .rec-av{filter:grayscale(1);opacity:.75;}
+  .rec-tec-p .rec-punta{position:absolute;left:13px;top:41px;width:0;height:0;border:7px solid transparent;border-top:10px solid var(--tc,#00A8E4);border-bottom:0;}
+  @keyframes recPulso{0%{transform:scale(1);opacity:.55}100%{transform:scale(2.2);opacity:0}}
+  .rec-bit{position:relative;height:700px;overflow:auto;margin:0 -4px;padding:0 4px;scrollbar-width:thin;}
+  .rec-ev{position:relative;display:grid;grid-template-columns:38px 1fr;gap:0 10px;padding:0 0 0 2px;transition:opacity .25s ease;}
+  .rec-ev .eje{position:relative;display:flex;justify-content:center;}
+  .rec-ev .eje::before{content:'';position:absolute;top:0;bottom:0;left:50%;width:3px;margin-left:-1.5px;background:var(--lc,#D5DEE6);border-radius:2px;}
+  .rec-ev .eje .rec-pin-n{position:relative;z-index:1;margin-top:8px;width:30px;height:30px;font-size:13px;outline:0;border-width:3px;}
+  .rec-ev .caja{position:relative;overflow:hidden;border-radius:14px;padding:9px 11px;margin:4px 0;background:#fff;border:1px solid rgba(0,64,110,.08);cursor:pointer;transition:border-color .15s,background-color .15s;}
+  .rec-ev .caja:hover,.rec-ev.sel .caja{border-color:rgba(0,168,228,.7);background:#F2FAFE;}
+  .rec-ev .hora{font:700 13px 'Space Grotesk',sans-serif;color:var(--rec-tinta);}
+  .rec-ev .dur{float:right;font:600 11.5px 'Fira Sans',sans-serif;padding:2px 8px;border-radius:999px;background:#EEF3F7;color:var(--rec-suave);}
+  .rec-ev.ot .dur{background:#E2F5F3;color:#00706C;}
+  .rec-ev.otra .dur{background:#FFF4D6;color:#8A6100;}
+  .rec-ev .que{font-size:12.5px;color:var(--rec-tinta);margin-top:3px;line-height:1.35;}
+  .rec-ev .que b{font-family:'Fira Code',monospace;font-size:12px;}
+  .rec-ev .donde{font-size:11.5px;color:var(--rec-suave);margin-top:2px;}
+  .rec-ev.mov .caja{background:none;border:0;padding:5px 0 5px 2px;font-size:12px;color:var(--rec-suave);display:flex;align-items:center;gap:6px;}
+  .rec-ev.mov .caja svg{width:14px;height:14px;color:var(--lc);flex:none;}
+  .rec-ev.mov .caja b{color:var(--rec-tinta);font-weight:600;}
+  .rec-ev.sinsenal .caja{background:repeating-linear-gradient(135deg,#F2F4F6 0 6px,#E7EBEF 6px 12px);border:0;color:#4F5E68;font-size:12px;}
+  .rec-ev.sinsenal .eje::before{background:repeating-linear-gradient(180deg,#9AA7B3 0 5px,transparent 5px 10px);}
+  .rec-ev.futuro{opacity:.42;}
+  .rec-ev .prog{position:absolute;left:0;bottom:0;height:3px;width:var(--prog,0%);background:linear-gradient(90deg,#005694,#00A8E4);display:none;}
+  .rec-ev.ahora .prog{display:block;}
+  .rec-ev.ahora .caja{border-color:#00A8E4;background:#EAF7FD;}
+  .rec-ev.mov.ahora .caja{background:#EAF7FD;border-radius:10px;padding-left:8px;}
+  .rec-ev.ahora .eje .rec-pin-n{outline:3px solid rgba(0,168,228,.45);}
+  .rec-ahora{display:none;margin-left:8px;vertical-align:1px;font:700 10px/1.4 'Fira Sans',sans-serif;letter-spacing:.06em;text-transform:uppercase;color:#fff;background:#00A8E4;border-radius:999px;padding:1px 7px;}
+  .rec-ev.ahora .rec-ahora{display:inline-block;}
+  .rec-reloj{position:absolute;left:14px;top:14px;z-index:600;background:rgba(255,255,255,.95);border-radius:18px;padding:12px 16px 12px 14px;min-width:270px;
+    box-shadow:0 8px 24px rgba(0,40,80,.18);font-family:'Fira Sans',sans-serif;}
+  .rec-reloj .t{font:700 34px/1 'Space Grotesk',sans-serif;letter-spacing:-1px;color:var(--rec-tinta);}
+  .rec-reloj .t small{font-size:15px;letter-spacing:0;color:var(--rec-suave);margin-left:4px;}
+  .rec-reloj .quien{display:flex;align-items:center;gap:8px;margin-bottom:8px;font:600 13px 'Fira Sans',sans-serif;color:var(--rec-tinta);}
+  .rec-reloj .quien .rec-av{width:24px;height:24px;font-size:10px;}
+  .rec-estado{display:inline-flex;align-items:center;gap:6px;margin-top:8px;font:600 12.5px 'Fira Sans',sans-serif;padding:4px 10px;border-radius:999px;background:#E6F4FB;color:#00609C;}
+  .rec-estado i{width:8px;height:8px;border-radius:50%;background:currentColor;}
+  .rec-estado.ot{background:#E2F5F3;color:#00706C;} .rec-estado.otra{background:#FFF4D6;color:#8A6100;} .rec-estado.sin{background:#EEF1F4;color:#5A6672;}
+  .rec-reloj .det{font-size:12px;color:var(--rec-suave);margin-top:6px;line-height:1.35;max-width:300px;}
+  .rec-reloj .det b{color:var(--rec-tinta);}
+  .rec-reloj .mini{display:flex;gap:16px;margin-top:10px;padding-top:9px;border-top:1px solid #E6ECF1;}
+  .rec-reloj .mini div{font-size:11px;color:var(--rec-suave);text-transform:uppercase;letter-spacing:.05em;font-weight:600;}
+  .rec-reloj .mini b{display:block;font:700 18px 'Space Grotesk',sans-serif;color:var(--rec-tinta);text-transform:none;letter-spacing:-.3px;}
+  .rec-dock{position:absolute;left:14px;right:14px;bottom:14px;z-index:600;background:rgba(255,255,255,.96);border-radius:18px;padding:10px 16px 8px 12px;
+    box-shadow:0 8px 24px rgba(0,40,80,.18);display:grid;grid-template-columns:auto auto 1fr;gap:6px 14px;align-items:center;}
+  .rec-play{width:46px;height:46px;border-radius:50%;border:0;display:grid;place-items:center;color:#fff;background:linear-gradient(135deg,#005694,#00A8E4);}
+  .rec-play svg{width:20px;height:20px;}
+  .rec-vel{display:flex;flex-direction:column;gap:3px;}
+  .rec-vel button{border:1px solid rgba(0,86,148,.18);background:#fff;border-radius:999px;padding:2px 9px;font:600 11px 'Fira Sans',sans-serif;color:var(--rec-suave);min-height:22px;}
+  .rec-vel button.on{background:#0B2338;border-color:#0B2338;color:#fff;}
+  .rec-pista{position:relative;padding:18px 0;cursor:pointer;touch-action:none;}
+  .rec-pista .riel{position:relative;height:14px;border-radius:999px;background:#EEF2F5;overflow:hidden;}
+  .rec-pista .seg{position:absolute;top:0;bottom:0;}
+  .rec-pista .seg.mov{background:#0083BE;} .rec-pista .seg.ot{background:#009A96;} .rec-pista .seg.otra{background:#F2A900;}
+  .rec-pista .seg.base{background:#8193A3;} .rec-pista .seg.sin{background:repeating-linear-gradient(135deg,#B7C1CA 0 4px,#E3E8EC 4px 8px);}
+  .rec-pista .grad-h{height:4px;border-radius:999px;margin-top:3px;}
+  .rec-pista .nums{position:absolute;left:0;right:0;top:0;height:16px;}
+  .rec-pista .num{position:absolute;top:0;transform:translateX(-50%);width:16px;height:16px;border-radius:50%;display:grid;place-items:center;font:700 9.5px/1 'Fira Sans',sans-serif;color:#fff;background:var(--c);}
+  .rec-pista .horas{position:absolute;left:0;right:0;bottom:0;height:14px;font:500 10.5px 'Fira Sans',sans-serif;color:var(--rec-suave);}
+  .rec-pista .horas span{position:absolute;transform:translateX(-50%);white-space:nowrap;}
+  .rec-pista .horas span:first-child{transform:none;}
+  .rec-pista .horas span:last-child{transform:translateX(-100%);}
+  .rec-pista .cursor{position:absolute;top:12px;bottom:14px;width:0;z-index:2;}
+  .rec-pista .cursor::before{content:'';position:absolute;left:-1.5px;top:0;bottom:0;width:3px;border-radius:2px;background:#0B2338;}
+  .rec-pista .cursor::after{content:'';position:absolute;left:-8px;top:50%;margin-top:-8px;width:16px;height:16px;border-radius:50%;background:#fff;border:3px solid #0B2338;box-sizing:border-box;}
+  .rec-pista:focus-visible{outline:2px solid #00A8E4;outline-offset:2px;border-radius:8px;}
+  .rec-dock .ley{grid-column:1/-1;display:flex;gap:6px 14px;flex-wrap:wrap;align-items:center;font-size:11.5px;color:var(--rec-suave);padding-left:2px;}
+  .rec-dock .ley span{display:inline-flex;align-items:center;gap:5px;}
+  .rec-dock .ley i{width:16px;height:8px;border-radius:999px;background:var(--c);}
+  .rec-completo{margin-left:auto;border:1px solid rgba(0,86,148,.22);background:#fff;border-radius:999px;padding:3px 11px;min-height:26px;font:600 11.5px 'Fira Sans',sans-serif;color:#005694;}
+  .rec-completo:hover{border-color:#005694;}
+  .rec-vacio{display:flex;flex-direction:column;align-items:center;text-align:center;gap:10px;padding:56px 20px;}
+  .rec-vacio .rec-ico{width:56px;height:56px;border-radius:18px;display:grid;place-items:center;color:#fff;background:linear-gradient(135deg,#005694,#00A8E4);}
+  .rec-vacio .rec-ico svg{width:28px;height:28px;}
+  .rec-vacio h2{font-size:19px;}
+  .rec-vacio p{max-width:560px;margin:0;font-size:13.5px;line-height:1.5;color:var(--rec-suave);}
+  .rec-cargando{display:flex;align-items:center;justify-content:center;gap:10px;padding:80px 20px;font:600 14px 'Fira Sans',sans-serif;color:var(--rec-suave);}
+  .rec-cargando i{width:18px;height:18px;border-radius:50%;border:3px solid #00A8E4;border-right-color:transparent;animation:recGira .8s linear infinite;}
+  @media (max-width:1100px){.rec-a{grid-template-columns:1fr;} .rec-bit{height:420px;} .rec-kpis{grid-template-columns:repeat(3,minmax(0,1fr));} .rec-mapa{min-height:560px;}}
+  @media (max-width:640px){#recorridos{padding:10px;} .rec-kpis{grid-template-columns:repeat(2,minmax(0,1fr));} .rec-dock{grid-template-columns:auto 1fr;} .rec-vel{flex-direction:row;grid-column:2;} .rec-pista{grid-column:1/-1;} .rec-pista .horas .h3{display:none;} .rec-reloj{min-width:0;right:14px;}
+    .rec-mapa .leaflet-control-attribution{font-size:9px;line-height:1.3;} .rec-dock{left:8px;right:8px;bottom:40px;}}
+  /* con «reducir movimiento» el pulso queda quieto y los giros de «cargando» van más lentos (no se detienen) */
+  @media (prefers-reduced-motion:reduce){.rec-tec-p.mueve::before{animation:none;}.rec-calles i,.rec-cargando i{animation-duration:3s;}}
+
+  /* ===== Sesión (solo con Supabase) ===== */
+  .rec-sesion{font-size:12px;color:var(--rec-suave);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:200px;}
+  .entrar{width:min(400px,calc(100vw - 32px));border:0;border-radius:20px;padding:26px 24px 22px;color:#1B2A33;
+    box-shadow:0 24px 60px rgba(0,30,60,.28);}
+  .entrar:modal{overscroll-behavior:contain;}
+  .entrar::backdrop{background:rgba(11,35,56,.45);overflow:hidden;overscroll-behavior:contain;}
+  .entrar h1{margin:0 0 4px;font:700 20px/1.2 'Space Grotesk','Fira Sans',sans-serif;color:#0B2338;}
+  .entrar-sub{margin:0 0 14px;font-size:13px;color:#4F6475;}
+  .entrar label{display:block;margin:10px 0 5px;font:600 12.5px 'Fira Sans',sans-serif;color:#2F3B47;}
+  .entrar input{width:100%;min-height:42px;padding:9px 12px;border:1px solid #C9D5E0;border-radius:10px;font-size:15px;color:#1B2A33;background:#fff;}
+  .entrar input:focus-visible{outline:2px solid #00A8E4;outline-offset:1px;border-color:#005694;}
+  .entrar-clave{display:flex;gap:6px;}
+  .entrar-ver{flex:none;border:1px solid #C9D5E0;background:#fff;border-radius:10px;padding:0 12px;font:600 12.5px 'Fira Sans',sans-serif;color:#005694;}
+  .entrar-error{margin:12px 0 0;padding:8px 10px;border-radius:8px;background:#FDECEC;color:#B42318;font-size:12.5px;}
+  .entrar-error[hidden]{display:none;}
+  .entrar-btn{width:100%;margin-top:16px;min-height:44px;border:0;border-radius:12px;background:linear-gradient(135deg,#005694,#00A8E4);
+    color:#fff;font:700 14.5px 'Fira Sans',sans-serif;}
+  .entrar-btn:disabled{opacity:.6;cursor:wait;}
+  .entrar-pie{margin:12px 0 0;font-size:11.5px;color:#4F6475;text-align:center;}
+</style>
+</head>
+<body>
+<main id="recorridos"><div class="rec-barra" id="recBarra"></div><div id="recCuerpo"></div></main>
+
+<!-- Inicio de sesión (solo cuando la página está conectada a Supabase) -->
+<dialog class="entrar" id="entrar" aria-labelledby="entrar-tit">
+  <form id="entrar-form">
+    <h1 id="entrar-tit">Iniciar sesión</h1>
+    <p class="entrar-sub">Entra con tu usuario para ver los recorridos de los técnicos.</p>
+    <label for="email">Correo</label>
+    <input id="email" name="email" type="email" autocomplete="username" spellcheck="false" enterkeyhint="next" required autofocus>
+    <label for="current-password">Contraseña</label>
+    <div class="entrar-clave">
+      <input id="current-password" name="current-password" type="password" autocomplete="current-password" enterkeyhint="done" required>
+      <button type="button" class="entrar-ver" aria-pressed="false" aria-controls="current-password">Mostrar</button>
+    </div>
+    <p class="entrar-error" role="alert" hidden></p>
+    <button type="submit" class="entrar-btn">Entrar</button>
+    <p class="entrar-pie">¿Olvidaste la contraseña? Pídele al administrador que te la cambie.</p>
+  </form>
+</dialog>
+
+<!-- Datos de EJEMPLO (técnicos y órdenes ficticios): solo se usan con SUPABASE vacío. -->
+<script type="application/json" id="recorridos-ejemplo">{"tecnicos":[],"calles":[]}</script>
+<script type="application/json" id="ordenes-ejemplo">[]</script>
+
+<script>
+(function () {
+  'use strict';
+
+  /* ======================================================================================================
+     CONEXIÓN A SUPABASE: con url y clave vacías, la página muestra un día de EJEMPLO
+     ====================================================================================================== */
+  const SUPABASE = {
+    url: 'https://pxhumvchykbjwdsbmsoa.supabase.co',     // dirección del proyecto: https://<tu-proyecto>.supabase.co
+    clave: 'sb_publishable_uHWEMM9fz-1677Lu4NhW9g_XBPOc10K',   // clave PÚBLICA: «publishable» (sb_publishable_…) o la antigua «anon». NUNCA la secreta (esa es del robot).
+  };
+  const DEMO = !SUPABASE.url || !SUPABASE.clave;
+
+  /* ======================================================================================================
+     CONFIGURACIÓN
+     ====================================================================================================== */
+  const H0 = 0, H1 = 24 * 3600;                         // la línea del tiempo muestra el día completo
+  const RADIO_PARADA = 120, MIN_PARADA = 10 * 60;       // parada = 10 min o más dentro de 120 m
+  const HUECO = 15 * 60, HUECO_PARADA = 30 * 60;        // sin reportes: en camino > 15 min, quieto > 30 min = «sin señal»
+  const RADIO_OT = 100, PRECISION_MAX = 150;            // orden a menos de 100 m; se ignoran puntos con error > 150 m
+  const DESFASE = 5 * 3600;                             // Colombia = UTC-5, sin horario de verano
+  const DIAS_GUARDADOS = 90;                            // hasta cuántos días atrás deja elegir el calendario
+  const OSRM = 'https://router.project-osrm.org';       // servicio de calles (público, sin clave, 1 consulta por segundo)
+  const ZONAS = [                                       // cada técnico sale en la zona más cercana a la mitad de sus reportes
+    { clave: 'flo', nombre: 'Floridablanca', centros: [[7.064, -73.090]] },
+    { clave: 'gua', nombre: 'Guanentá', centros: [[6.555, -73.134], [6.468, -73.260]] },   // San Gil y Socorro
+    { clave: 'oca', nombre: 'Ocaña', centros: [[8.237, -73.356]] },
+  ];
+  const q = new URLSearchParams(location.search);
+  const PERMITIR_OSRM = !DEMO || q.get('calles') === 'osrm';   // los datos de ejemplo traen los tramos ya ajustados
+
+  /* ======================================================================================================
+     DATOS (ver el formato al inicio del archivo). Con Supabase no hay que cambiar nada, salvo obtenerOrdenes().
+     ====================================================================================================== */
+  async function obtenerRecorridosDia(dia) {
+    if (DEMO) return recorridosDeEjemplo(dia);
+    return await rpc('recorridos_dia', { p_dia: dia });   // función de «1. instalar.sql»
+    // Con una API propia, en vez de lo de arriba:
+    //   const r = await fetch('/api/recorridos?dia=' + encodeURIComponent(dia), { cache: 'no-store' });
+    //   if (!r.ok) throw new Error('HTTP ' + r.status);
+    //   return await r.json();
+  }
+  async function guardarCalles(tecnico, dia, clave, puntos) {
+    if (DEMO) return;
+    await rpc('guardar_calles_recorrido', { p_tecnico: tecnico, p_dia: dia, p_clave: clave, p_puntos: puntos });
+  }
+  function obtenerOrdenes() {
+    // Tus puntos de trabajo con coordenadas: [{ ot, tipo, barrio, loc, lat, lon }]. Con ellos cada parada dice si fue
+    // en una orden (a menos de 100 m). Sin órdenes, todas las paradas salen como «sin orden».
+    if (DEMO) return JSON.parse(document.getElementById('ordenes-ejemplo').textContent);
+    return [];
+  }
+
+  // Ejemplo: un día ficticio (ayer), con 8 técnicos inventados. En el archivo los reportes van en segundos desde la
+  // medianoche: [s, lat, lon, precisión, batería, cargando, dirección]; aquí se pasan al formato de obtenerRecorridosDia.
+  let ejemplo = null;
+  async function recorridosDeEjemplo(dia) {
+    const ayer = sumarDias(hoyCo(), -1);
+    await new Promise(r => setTimeout(r, 300));
+    if (dia !== ayer) return { dia, reportes: [], calles: [], dias: [ayer] };
+    ejemplo ||= JSON.parse(document.getElementById('recorridos-ejemplo').textContent);
+    const ini = medianoche(dia);
+    return {
+      dia, dias: [ayer], calles: ejemplo.calles,
+      reportes: ejemplo.tecnicos.flatMap(t => t.reportes.map(r => [t.id, t.nombre, ini + r[0], r[1], r[2], r[3], r[4], !!r[5], r[6] || null])),
+    };
+  }
+
+  /* ======================================================================================================
+     De aquí para abajo no hace falta cambiar nada
+     ====================================================================================================== */
+
+  /* ===== Sesión de Supabase (correo y contraseña de Supabase Auth; sin librerías) =====
+     La sesión se guarda en este navegador (localStorage) para no pedir la contraseña cada vez; el token dura 1 h y se
+     renueva solo. Si se abren el mapa y Recorridos desde el mismo sitio, comparten la sesión. */
+  class SinSesion extends Error { constructor() { super('Sin sesión'); } }
+  const Sesion = (() => {
+    const LLAVE = 'tecnicos-sesion:' + SUPABASE.url;
+    const discoOk = (() => { try { localStorage.setItem(LLAVE + ':p', '1'); localStorage.removeItem(LLAVE + ':p'); return true; } catch { return false; } })();
+    const leer = () => { try { return JSON.parse(localStorage.getItem(LLAVE)); } catch { return null; } };
+    let s = leer(), renovando = null;
+    // otra pestaña pudo renovar la sesión o cerrarla: se toma la del disco (sin disco, la de memoria)
+    const sincronizar = () => { if (!discoOk) return; const d = leer(); s = d && s && s.vence > d.vence ? s : d; };
+    const guardar = v => { s = v; try { v ? localStorage.setItem(LLAVE, JSON.stringify(v)) : localStorage.removeItem(LLAVE); } catch { /* sin disco: queda en memoria */ } };
+    async function pedirToken(tipo, cuerpo) {
+      const r = await fetch(`${SUPABASE.url}/auth/v1/token?grant_type=${tipo}`, {
+        method: 'POST', cache: 'no-store', headers: { apikey: SUPABASE.clave, 'Content-Type': 'application/json' }, body: JSON.stringify(cuerpo) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw Object.assign(new Error(j.msg || j.error_description || j.message || `HTTP ${r.status}`), { status: r.status, codigo: j.error_code || j.error || '' });
+      guardar({ token: j.access_token, renovar: j.refresh_token, vence: Date.now() + (j.expires_in || 3600) * 1000, correo: j.user?.email || s?.correo || '' });
+    }
+    return {
+      get activa() { sincronizar(); return !!s; },
+      get correo() { return s?.correo || ''; },
+      entrar: (correo, clave) => pedirToken('password', { email: correo, password: clave }),
+      // token vigente; lo renueva si vence en menos de 1 min (o si se pide forzar, tras un 401)
+      async token(forzar = false) {
+        if (!renovando) sincronizar();
+        if (!s) throw new SinSesion();
+        if (forzar || Date.now() > s.vence - 60000) {
+          renovando ||= pedirToken('refresh_token', { refresh_token: s.renovar })
+            .catch(e => { if (e.status >= 400 && e.status < 500 && e.status !== 429) { guardar(null); throw new SinSesion(); } throw e; })
+            .finally(() => { renovando = null; });
+          await renovando;
+        }
+        return s.token;
+      },
+      async salir() {
+        const t = s?.token; guardar(null);
+        if (t) await fetch(`${SUPABASE.url}/auth/v1/logout`, { method: 'POST', headers: { apikey: SUPABASE.clave, Authorization: 'Bearer ' + t } }).catch(() => {});
+      },
+    };
+  })();
+  // Llama una función de la base (POST /rest/v1/rpc/<función>) con el token del usuario. Sin permiso: error con status 403.
+  async function rpc(funcion, args = {}) {
+    for (let intento = 0; ; intento++) {
+      const token = await Sesion.token(intento > 0);
+      const r = await fetch(`${SUPABASE.url}/rest/v1/rpc/${funcion}`, {
+        method: 'POST', cache: 'no-store', body: JSON.stringify(args),
+        headers: { apikey: SUPABASE.clave, Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' } });
+      if (r.status === 401 && !intento) continue;   // token vencido: se renueva y se intenta una vez más
+      if (r.status === 401) throw new SinSesion();
+      const texto = await r.text(), j = texto ? JSON.parse(texto) : null;
+      if (!r.ok) throw Object.assign(new Error(j?.message || `HTTP ${r.status}`), { status: r.status });
+      return j;
+    }
+  }
+
+  /* ===== Ventana de inicio de sesión ===== */
+  const dlg = document.getElementById('entrar'), formEntrar = document.getElementById('entrar-form');
+  const errEntrar = dlg.querySelector('.entrar-error'), btnEntrar = dlg.querySelector('.entrar-btn');
+  function pedirSesion() { if (!DEMO && !dlg.open) { errEntrar.hidden = true; dlg.showModal(); } }
+  dlg.querySelector('.entrar-ver').addEventListener('click', e => {
+    const i = formEntrar.elements['current-password'], ver = i.type === 'password';
+    i.type = ver ? 'text' : 'password';
+    e.currentTarget.setAttribute('aria-pressed', String(ver));
+    e.currentTarget.textContent = ver ? 'Ocultar' : 'Mostrar';
+  });
+  formEntrar.addEventListener('submit', async e => {
+    e.preventDefault();
+    btnEntrar.disabled = true; btnEntrar.textContent = 'Entrando…'; errEntrar.hidden = true;
+    try {
+      await Sesion.entrar(formEntrar.elements.email.value.trim(), formEntrar.elements['current-password'].value);
+      dlg.close(); alEntrar();
+    } catch (err) {
+      errEntrar.textContent = err.codigo === 'email_not_confirmed' ? 'La cuenta todavía no está confirmada: pídele al administrador que la confirme.'
+        : err.status === 400 || err.status === 401 ? 'El correo o la contraseña no son correctos.'
+        : err.status === 429 ? 'Demasiados intentos: espera un momento y vuelve a intentarlo.'
+        : 'No se pudo conectar. Revisa el internet y vuelve a intentarlo.';
+      errEntrar.hidden = false;
+    } finally { btnEntrar.disabled = false; btnEntrar.textContent = 'Entrar'; }
+  });
+
+  /* ===== Utilidades ===== */
+  const $ = id => document.getElementById(id);
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const hm = s => { const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60); return `${h % 12 || 12}:${String(m).padStart(2, '0')}`; };
+  const ap = s => (Math.floor(s / 3600) < 12 ? 'a. m.' : 'p. m.');
+  const hora = s => `${hm(s)} ${ap(s)}`;
+  const dur = s => { const m = Math.max(0, Math.round(s / 60)); return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')}`; };
+  const km = n => n.toLocaleString('es-CO', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+  const pct = s => Math.max(0, Math.min(100, (s - H0) / (H1 - H0) * 100));
+  const rad = x => x * Math.PI / 180;
+  const dist = (a, b) => { const dLa = rad(b[0] - a[0]), dLo = rad(b[1] - a[1]); const h = Math.sin(dLa / 2) ** 2 + Math.cos(rad(a[0])) * Math.cos(rad(b[0])) * Math.sin(dLo / 2) ** 2; return 2 * 6371000 * Math.asin(Math.sqrt(h)); };
+  const largo = pts => { let m = 0; for (let k = 1; k < pts.length; k++) m += dist(pts[k - 1], pts[k]); return m; };
+  const iniciales = n => n.replace(/\(.*?\)/g, '').trim().split(/\s+/).slice(0, 2).map(p => p[0] || '').join('').toUpperCase();
+  const corto = n => n.replace(/\s*\(.*?\)\s*/g, ' ').trim().split(/\s+/).slice(0, 2).join(' ');
+  // días en hora de Colombia, como 'AAAA-MM-DD'
+  const hoyCo = () => new Date(Date.now() - DESFASE * 1000).toISOString().slice(0, 10);
+  const partesDia = d => [+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10)];
+  const sumarDias = (d, n) => { const [a, m, x] = partesDia(d); return new Date(Date.UTC(a, m, x + n)).toISOString().slice(0, 10); };
+  const medianoche = d => { const [a, m, x] = partesDia(d); return Date.UTC(a, m, x) / 1000 + DESFASE; };   // epoch
+  const SEMANA = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
+  const MESES = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
+  const diaTxt = d => { const [a, m, x] = partesDia(d); const f = new Date(Date.UTC(a, m, x)); return `${SEMANA[f.getUTCDay()]}, ${x} ${MESES[m]} ${a}`; };
+  const reducirMov = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  /* Colores: ruta por hora del día; paradas en una orden (verdoso) y sin orden (ámbar) */
+  const C_PARADA = { inicio: '#0B2338', fin: '#0B2338', ot: '#009A96', otra: '#E0A100' };
+  const ESCALA = [[0, [44, 48, 118]], [6, [0, 168, 228]], [9.5, [0, 114, 188]], [13, [61, 63, 166]], [16.5, [138, 43, 142]], [19.5, [194, 24, 91]], [24, [104, 26, 78]]];
+  const colorHora = s => {
+    const h = Math.max(0, Math.min(24, s / 3600)); let k = 1; while (k < ESCALA.length - 1 && ESCALA[k][0] < h) k++;
+    const [h0, a] = ESCALA[k - 1], [h1, b] = ESCALA[k], f = (h - h0) / (h1 - h0);
+    return `rgb(${a.map((v, i) => Math.round(v + (b[i] - v) * f)).join(',')})`;
+  };
+  const GRAD = `linear-gradient(90deg,${ESCALA.map(([h, c]) => `rgb(${c}) ${h / 24 * 100}%`).join(',')})`;
+  const SVG = {
+    ruta: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="19" r="3"/><path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"/><circle cx="18" cy="5" r="3"/></svg>',
+    info: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/></svg>',
+    cal: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>',
+    excel: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></svg>',
+    recargar: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/></svg>',
+    bandera: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 22V4"/><path d="M4 4h13l-2 4 2 4H4"/></svg>',
+    casa: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/></svg>',
+    play: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.5v15a1 1 0 0 0 1.5.86l12.5-7.5a1 1 0 0 0 0-1.72L8.5 3.64A1 1 0 0 0 7 4.5z"/></svg>',
+    pausa: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="4" width="4.5" height="16" rx="1"/><rect x="13.5" y="4" width="4.5" height="16" rx="1"/></svg>',
+    moto: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5" cy="17" r="3"/><circle cx="19" cy="17" r="3"/><path d="M8 17h7l3-7h-4M12 10l-2 7"/></svg>',
+    punto: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="5" fill="currentColor"/></svg>',
+    flecha: '<svg viewBox="0 0 14 14" aria-hidden="true"><path d="M7 1.5 12 11 7 8.6 2 11z" fill="#fff" stroke="rgba(0,0,0,.35)" stroke-width=".8" stroke-linejoin="round"/></svg>',
+  };
+
+  /* ===== Procesar el día ===== */
+  let ORDENES = null;   // órdenes con coordenadas, para saber si cada parada fue en una orden
+  function ordenes() {
+    if (ORDENES) return ORDENES;
+    try {
+      ORDENES = (obtenerOrdenes() || []).filter(r => r.lat != null && r.lon != null && r.lat !== '' && r.lon !== '')
+        .map(r => ({ ot: r.ot, tipo: r.tipo, barrio: r.barrio, loc: r.loc, lat: +r.lat, lon: +r.lon }));
+    } catch (e) { ORDENES = []; }
+    return ORDENES;
+  }
+  function otCercana(p) {
+    let mejor = null;
+    ordenes().forEach(o => { const d = dist(p, [o.lat, o.lon]); if (d <= RADIO_OT && (!mejor || d < mejor.dist)) mejor = { ...o, dist: Math.round(d) }; });
+    return mejor;
+  }
+  function zonaDe(rep) {
+    const med = k => { const v = rep.map(r => r[k]).sort((a, b) => a - b); return v[Math.floor(v.length / 2)]; };
+    const p = [med(1), med(2)];
+    const d = z => Math.min(...z.centros.map(c => dist(p, c)));
+    return ZONAS.reduce((a, z) => (d(z) < d(a) ? z : a), ZONAS[0]).clave;
+  }
+  // quita puntos con mucho error y saltos sueltos (ida y vuelta de más de 1 km)
+  function limpiarReportes(rep) {
+    const r = rep.filter(x => x[3] == null || x[3] <= PRECISION_MAX);
+    return r.filter((x, k) => {
+      if (k === 0 || k === r.length - 1) return true;
+      const a = [r[k - 1][1], r[k - 1][2]], b = [x[1], x[2]], c = [r[k + 1][1], r[k + 1][2]];
+      return !(dist(a, b) > 1000 && dist(b, c) > 1000 && dist(a, c) < 300);
+    });
+  }
+  function detectarParadas(rep) {
+    const out = []; let i = 0;
+    while (i < rep.length) {
+      let j = i, c = [rep[i][1], rep[i][2]], n = 1;
+      while (j + 1 < rep.length && dist(c, [rep[j + 1][1], rep[j + 1][2]]) <= RADIO_PARADA) {
+        j++; n++; c = [c[0] + (rep[j][1] - c[0]) / n, c[1] + (rep[j][2] - c[1]) / n];
+      }
+      if (rep[j][0] - rep[i][0] >= MIN_PARADA) { out.push({ i, j, llegada: rep[i][0], salida: rep[j][0], lat: c[0], lon: c[1] }); i = j + 1; }
+      else i++;
+    }
+    return out;
+  }
+  function huella(seq) {   // FNV-1a de las coordenadas: si el tramo cambia, cambia la clave
+    let h = 0x811c9dc5;
+    const s = seq.map(x => `${x[1].toFixed(5)},${x[2].toFixed(5)}`).join(';');
+    for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+    return h.toString(36);
+  }
+  function procesar(t, calles, dia) {
+    const rep = limpiarReportes(t.todos);
+    t.rep = rep.length ? rep : t.todos.slice(0, 1);
+    t.ini = iniciales(t.nombre); t.zona = zonaDe(t.rep);
+    const R = t.rep, ult = R[R.length - 1][0];
+    const terminado = dia < hoyCo();
+    const paradas = detectarParadas(R);
+    let n = 0;
+    paradas.forEach(p => {
+      p.ot = otCercana([p.lat, p.lon]);
+      p.dir = R[p.i][6] || null;
+      p.tipo = p.ot ? 'ot' : p.i === 0 ? 'inicio'
+        : (p.j === R.length - 1 && terminado && p.salida - p.llegada > 20 * 60) ? 'fin' : 'otra';
+      p.n = p.tipo === 'ot' || p.tipo === 'otra' ? ++n : null;
+    });
+    // tramos en movimiento: de la salida de una parada a la llegada de la siguiente, partidos donde no hubo reportes
+    const tramos = [];
+    const cortes = [{ j: -1, salida: R[0][0], lat: R[0][1], lon: R[0][2] }, ...paradas,
+      { i: R.length, llegada: ult, lat: R[R.length - 1][1], lon: R[R.length - 1][2] }];
+    for (let k = 0; k + 1 < cortes.length; k++) {
+      const a = cortes[k], b = cortes[k + 1], seq = [];
+      [[a.salida, a.lat, a.lon, 15], ...R.slice(a.j + 1, b.i).map(r => [r[0], r[1], r[2], r[3] ?? 25]), [b.llegada, b.lat, b.lon, 15]]
+        .forEach(s => { if (!seq.length || s[0] > seq[seq.length - 1][0]) seq.push(s); });
+      if (seq.length < 2 || largo(seq.map(s => [s[1], s[2]])) < 60) continue;
+      let grupo = [seq[0]];
+      const cerrar = () => {
+        if (grupo.length < 2) return;
+        const clave = `${grupo[0][0]}-${grupo[grupo.length - 1][0]}-${grupo.length}-${huella(grupo)}`;
+        const guardado = calles.get(t.id + '|' + clave), crudo = grupo.map(s => [s[1], s[2], s[0]]);
+        const pts = guardado || crudo;
+        tramos.push({ t0: grupo[0][0], t1: grupo[grupo.length - 1][0], seq: grupo, clave, pts, ajustado: !!guardado, km: largo(pts) / 1000 });
+      };
+      for (let q2 = 1; q2 < seq.length; q2++) {
+        if (seq[q2][0] - seq[q2 - 1][0] > HUECO) {
+          cerrar();
+          const x = seq[q2 - 1], y = seq[q2];
+          tramos.push({ t0: x[0], t1: y[0], km: 0, sinSenal: true, pts: [[x[1], x[2], x[0]], [y[1], y[2], y[0]]] });
+          grupo = [seq[q2]];
+        } else grupo.push(seq[q2]);
+      }
+      cerrar();
+    }
+    t.paradas = paradas; t.tramos = tramos;
+    // huecos largos sin reportes dentro de una parada (el celular quieto puede reportar menos)
+    t.huecos = [];
+    for (let k = 1; k < R.length; k++) {
+      const a = R[k - 1][0], b = R[k][0];
+      if (b - a > HUECO_PARADA && !tramos.some(x => x.sinSenal && x.t0 <= a && x.t1 >= b)
+        && !paradas.some(p => (p.tipo === 'inicio' || p.tipo === 'fin') && p.llegada <= a && p.salida >= b)) t.huecos.push({ t0: a, t1: b });
+    }
+    resumir(t);
+    return t;
+  }
+  function resumir(t) {
+    const R = t.rep, trab = t.paradas.filter(p => p.n), fin = t.paradas.find(p => p.tipo === 'fin'), ini = t.paradas.find(p => p.tipo === 'inicio');
+    t.r = {
+      km: t.tramos.reduce((s, x) => s + x.km, 0), paradas: trab.length, enOT: trab.filter(p => p.ot).length,
+      mov: t.tramos.filter(x => !x.sinSenal).reduce((s, x) => s + x.t1 - x.t0, 0), det: trab.reduce((s, p) => s + p.salida - p.llegada, 0),
+      ini: ini ? ini.salida : R[0][0], ult: R[R.length - 1][0], fin: fin ? fin.llegada : R[R.length - 1][0], primero: R[0][0],
+      sin: t.tramos.filter(x => x.sinSenal).reduce((s, x) => s + x.t1 - x.t0, 0) + t.huecos.reduce((s, h) => s + h.t1 - h.t0, 0),
+    };
+    const seg = [];
+    t.paradas.forEach(p => seg.push({ t0: p.llegada, t1: p.salida, k: p.tipo === 'inicio' || p.tipo === 'fin' ? 'base' : p.tipo, p }));
+    t.tramos.forEach(x => seg.push({ t0: x.t0, t1: x.t1, k: x.sinSenal ? 'sin' : 'mov', x }));
+    t.huecos.forEach(h => seg.push({ t0: h.t0, t1: h.t1, k: 'sin', h }));
+    t.seg = seg.sort((a, b) => a.t0 - b.t0 || (a.k === 'sin') - (b.k === 'sin'));
+  }
+  function prepararDia(resp) {
+    const ini = medianoche(resp.dia), porTec = new Map();
+    (resp.reportes || []).forEach(([id, nombre, ep, lat, lon, prec, bat, carg, dir]) => {
+      let t = porTec.get(id);
+      if (!t) porTec.set(id, t = { id, nombre: nombre || 'Sin nombre', todos: [] });
+      if (nombre) t.nombre = nombre;
+      const s = ep - ini, u = t.todos[t.todos.length - 1];
+      if (!u || s > u[0]) t.todos.push([s, lat, lon, prec, bat, carg, dir]);
+    });
+    const calles = new Map((resp.calles || []).map(c => [c.tecnico + '|' + c.clave, c.puntos]));
+    const tecnicos = [...porTec.values()].map(t => procesar(t, calles, resp.dia)).sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
+    return { dia: resp.dia, tecnicos };
+  }
+
+  /* Posición y estado de un técnico a una hora (segundos desde la medianoche) */
+  function enHora(t, s) {
+    if (s < t.r.primero) return { k: 'antes', ll: [t.rep[0][1], t.rep[0][2]] };
+    const seg = t.seg.find(x => x.h && s > x.t0 && s < x.t1) || t.seg.find(x => s >= x.t0 && s <= x.t1);
+    if (seg && seg.h) { const pa = t.paradas.find(p => p.llegada <= seg.t0 && p.salida >= seg.t1); return { k: 'sin', ll: pa ? [pa.lat, pa.lon] : [t.rep[0][1], t.rep[0][2]], desde: seg.t0 }; }
+    if (!seg) {   // entre eventos: el último punto conocido
+      let p = [t.rep[0][1], t.rep[0][2]];
+      t.rep.forEach(r => { if (r[0] <= s) p = [r[1], r[2]]; });
+      return { k: s > t.r.ult ? 'fuera' : 'base', ll: p };
+    }
+    if (seg.p) return { k: seg.k, ll: [seg.p.lat, seg.p.lon], p: seg.p, desde: seg.p.llegada };
+    if (seg.k === 'sin') return { k: 'sin', ll: [seg.x.pts[0][0], seg.x.pts[0][1]], desde: seg.x.t0 };
+    const pts = seg.x.pts; let j = 1;
+    while (j < pts.length - 1 && pts[j][2] < s) j++;
+    const a = pts[j - 1] || pts[0], b = pts[j] || a, f = b[2] > a[2] ? Math.min(1, Math.max(0, (s - a[2]) / (b[2] - a[2]))) : 1;
+    let rec = 0; for (let k = 1; k < j; k++) rec += dist(pts[k - 1], pts[k]);
+    const ll = [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f]; rec += dist(a, ll);
+    const sig = t.paradas.find(p => p.llegada >= s);
+    return { k: 'mov', ll, desde: seg.x.t0, rec, x: seg.x, sig, vel: rec / Math.max(60, s - seg.x.t0) * 3.6 };
+  }
+  const kmHasta = (t, s) => t.tramos.reduce((acc, x) => {
+    if (x.sinSenal || x.t0 >= s) return acc;
+    if (x.t1 <= s) return acc + x.km;
+    let m = 0; for (let k = 1; k < x.pts.length && x.pts[k][2] <= s; k++) m += dist(x.pts[k - 1], x.pts[k]);
+    return acc + m / 1000;
+  }, 0);
+
+  /* ===== Por las calles: OSRM (servidor público; una consulta por segundo como máximo) ===== */
+  let colaOsrm = Promise.resolve(), ultimaOsrm = 0;
+  function pedirOsrm(url) {
+    const p = colaOsrm.then(async () => {
+      for (let intento = 0; intento < 2; intento++) {
+        const espera = 1100 - (Date.now() - ultimaOsrm);
+        if (espera > 0) await new Promise(r => setTimeout(r, espera));
+        ultimaOsrm = Date.now();
+        const ctrl = new AbortController(), reloj = setTimeout(() => ctrl.abort(), 15000);
+        try {
+          const r = await fetch(url, { signal: ctrl.signal });
+          if (r.status === 429 || r.status >= 500) throw new Error('OSRM ' + r.status);
+          return await r.json();
+        } catch (e) {
+          if (intento) return null;
+          await new Promise(r => setTimeout(r, 3000));
+        } finally { clearTimeout(reloj); }
+      }
+      return null;
+    });
+    colaOsrm = p.catch(() => null);
+    return p;
+  }
+  function legsConTiempo(legs, tiempos, out) {   // cada tramo va de un reporte al siguiente: reparte su tiempo según la distancia
+    legs.forEach((leg, li) => {
+      const pts = [];
+      (leg.steps || []).forEach(st => st.geometry.coordinates.forEach(c => {
+        const p = [c[1], c[0]], u = pts[pts.length - 1];
+        if (!u || u[0] !== p[0] || u[1] !== p[1]) pts.push(p);
+      }));
+      if (!pts.length) return;
+      const ta = tiempos[li] ?? tiempos[0], tb = tiempos[li + 1] ?? ta;
+      const L = [0]; for (let k = 1; k < pts.length; k++) L.push(L[k - 1] + dist(pts[k - 1], pts[k]));
+      const tot = L[L.length - 1] || 1;
+      pts.forEach((p, k) => out.push([+p[0].toFixed(5), +p[1].toFixed(5), Math.round(ta + (tb - ta) * L[k] / tot)]));
+    });
+  }
+  async function ajustar(seq) {   // seq: [[s, lat, lon, precisión]] → [[lat, lon, s]] por las calles, o null
+    if (seq.length > 80) {        // el servidor acepta hasta 100 puntos: se parte con un punto en común
+      const out = [];
+      for (let k = 0; k < seq.length - 1; k += 79) { const p = await ajustar(seq.slice(k, k + 80)); if (!p) return null; out.push(...p); }
+      return out;
+    }
+    const coords = seq.map(s => `${s[2].toFixed(5)},${s[1].toFixed(5)}`).join(';');
+    const ts = seq.map(s => 1700000000 + Math.round(s[0])).join(';');
+    for (const f of [1, 2]) {     // radios de hasta 40 m (límite del servidor público)
+      const radios = seq.map((s, k) => f === 2 || k === 0 || k === seq.length - 1 ? 40 : Math.round(Math.max(15, Math.min(32, (s[3] || 20) * 1.5)))).join(';');
+      const j = await pedirOsrm(`${OSRM}/match/v1/driving/${coords}?timestamps=${ts}&radiuses=${radios}&overview=full&geometries=geojson&steps=true&tidy=true&gaps=ignore`);
+      if (!j || j.code !== 'Ok') continue;
+      const tps = j.tracepoints.map((tp, k) => tp && { m: tp.matchings_index, w: tp.waypoint_index, t: seq[k][0] }).filter(Boolean);
+      const out = [];
+      j.matchings.forEach((m, mi) => legsConTiempo(m.legs, tps.filter(x => x.m === mi).sort((a, b) => a.w - b.w).map(x => x.t), out));
+      if (out.length >= 2) return out;
+    }
+    // sin ajuste posible: la ruta por las calles pasando por cada reporte
+    const j = await pedirOsrm(`${OSRM}/route/v1/driving/${coords}?overview=full&geometries=geojson&steps=true`);
+    if (j && j.code === 'Ok') {
+      const out = []; legsConTiempo(j.routes[0].legs, seq.map(s => s[0]), out);
+      return out.length >= 2 ? out : seq.map(s => [s[1], s[2], s[0]]);   // los puntos caen en el mismo sitio de la vía: queda recto
+    }
+    return null;
+  }
+
+  /* ===== Estado y pantalla ===== */
+  const st = { dia: null, dias: [], zona: null, tec: null, t: H1, puntos: false, seguir: true, sel: null, vel: 300, jugando: false, cargando: false, error: null, sinSesion: false };
+  let datos = null, mapa = null, anim = null, generacion = 0;
+  const panel = $('recorridos');
+  const tecsZona = () => (datos ? datos.tecnicos.filter(t => t.zona === st.zona) : []);
+  const tecSel = () => tecsZona().find(t => t.id === st.tec) || tecsZona()[0];
+
+  async function cargarDia(dia, auto = false) {   // auto: si ese día no tiene datos, va al último día con datos
+    const antes = st.sinSesion;
+    st.dia = dia; st.cargando = true; st.error = null; st.sinSesion = false; pintar();
+    try {
+      if (!DEMO && !Sesion.activa) throw new SinSesion();
+      const resp = await obtenerRecorridosDia(dia);
+      if (st.dia !== dia) return;
+      if (auto && !(resp.reportes || []).length && (resp.dias || []).length && resp.dias[0] !== dia) return cargarDia(resp.dias[0]);
+      st.dias = resp.dias || [];
+      datos = prepararDia(resp);
+      const cuenta = z => datos.tecnicos.filter(t => t.zona === z).length;
+      if (!st.zona || !cuenta(st.zona)) st.zona = ZONAS.map(z => z.clave).sort((a, b) => cuenta(b) - cuenta(a))[0];
+      if (!tecsZona().some(t => t.id === st.tec)) st.tec = tecsZona()[0]?.id || null;
+    } catch (e) {
+      datos = null;
+      if (e instanceof SinSesion) { st.sinSesion = true; st.dias = []; if (!antes) pedirSesion(); }
+      else { console.error('No se pudieron cargar los recorridos', e); st.error = e.message || 'No se pudieron cargar los recorridos.'; st.sinPermiso = e.status === 403; }
+    }
+    st.cargando = false; st.t = H1; st.sel = null; pintar();
+  }
+  function limpiar() {
+    generacion++;
+    if (anim) cancelAnimationFrame(anim);
+    anim = null; st.jugando = false;
+    if (mapa) { mapa.remove(); mapa = null; }
+  }
+  function pintar() {
+    limpiar(); pintarBarra();
+    const c = $('recCuerpo');
+    if (st.cargando) { c.innerHTML = '<div class="rec-card"><div class="rec-cargando" role="status"><i></i>Cargando recorridos…</div></div>'; return; }
+    if (st.sinSesion) {
+      c.innerHTML = vacio('Inicia sesión para ver los recorridos', 'Solo las personas autorizadas pueden ver los movimientos de los técnicos.',
+        '<button type="button" class="rec-btn2" data-entrar>Iniciar sesión</button>');
+      return;
+    }
+    if (st.error) { c.innerHTML = vacio(st.sinPermiso ? 'Sin permiso para ver los recorridos' : 'No se pudieron cargar los recorridos', esc(st.error)); return; }
+    if (!datos || !datos.tecnicos.length) {
+      const ultimo = st.dias.find(d => d !== st.dia);
+      c.innerHTML = vacio(`No hay recorridos guardados el ${diaTxt(st.dia)}`,
+        `Solo hay recorridos de los días en que llegaron reportes de ubicación de los técnicos. Se pueden consultar los últimos ${DIAS_GUARDADOS} días.`,
+        ultimo ? `<button type="button" class="rec-btn2" data-ir="${ultimo}">Ver el ${diaTxt(ultimo)}</button>` : '');
+      return;
+    }
+    if (!tecsZona().length) { c.innerHTML = vacio(`Nadie de ${ZONAS.find(z => z.clave === st.zona).nombre} reportó ese día`, 'Elige otra zona arriba.'); return; }
+    vistaTecnico(c, tecSel());
+  }
+  const vacio = (tit, txt, extra = '') => `<div class="rec-card"><div class="rec-vacio"><span class="rec-ico">${SVG.ruta}</span><h2>${tit}</h2><p>${txt}</p>${extra}</div></div>`;
+
+  function pintarBarra() {
+    const hoy = hoyCo(), dia = st.dia || hoy;
+    const ant = st.dias.find(d => d < dia), sig = [...st.dias].reverse().find(d => d > dia);
+    const ts = tecsZona(), sel = tecSel();
+    const cuenta = z => (datos ? datos.tecnicos.filter(t => t.zona === z).length : 0);
+    $('recBarra').innerHTML = `
+      <div class="rec-tit"><span class="rec-ico">${SVG.ruta}</span><div><h1>Recorridos</h1><small>Movimientos de los técnicos en el día</small></div></div>
+      <div class="rec-seg" role="group" aria-label="Zona">${ZONAS.map(z => `<button type="button" data-zona="${z.clave}" class="${st.zona === z.clave ? 'on' : ''}" aria-pressed="${st.zona === z.clave}"${datos && !cuenta(z.clave) ? ' disabled' : ''}>${z.nombre}${datos ? ` (${cuenta(z.clave)})` : ''}</button>`).join('')}</div>
+      <div class="rec-fecha"><button type="button" data-dia="${ant || ''}" aria-label="Día anterior con recorridos"${ant ? '' : ' disabled'}>‹</button>
+        <button type="button" class="rec-dia" title="Elegir otro día">${SVG.cal}${diaTxt(dia)}${dia === hoy ? '<em>hoy</em>' : ''}</button>
+        <input type="date" aria-label="Elegir día" value="${dia}" min="${sumarDias(hoy, -DIAS_GUARDADOS)}" max="${hoy}">
+        <button type="button" data-dia="${sig || ''}" aria-label="Día siguiente con recorridos"${sig ? '' : ' disabled'}>›</button></div>
+      ${ts.length ? `<div class="rec-tec-sel"><span class="rec-av" aria-hidden="true">${esc(sel.ini)}</span>
+        <select aria-label="Técnico">${ts.map(t => `<option value="${esc(t.id)}"${t === sel ? ' selected' : ''}>${esc(corto(t.nombre))} · ${km(t.r.km)} km</option>`).join('')}</select>
+        <button type="button" data-paso="-1" aria-label="Técnico anterior"${ts.indexOf(sel) > 0 ? '' : ' disabled'}>‹</button><button type="button" data-paso="1" aria-label="Técnico siguiente"${ts.indexOf(sel) < ts.length - 1 ? '' : ' disabled'}>›</button></div>` : ''}
+      <div class="rec-der"><span class="rec-nota">${SVG.info}${DEMO ? 'Datos de ejemplo (técnicos ficticios)' : `Historial de los últimos ${DIAS_GUARDADOS} días`}</span>
+        ${dia === hoy && !DEMO && !st.sinSesion ? `<button type="button" class="rec-btn2" data-recargar title="Traer los reportes nuevos de hoy">${SVG.recargar}Actualizar</button>` : ''}
+        <button type="button" class="btn-export" data-excel title="Descarga la bitácora y los puntos de este técnico en este día"${sel ? '' : ' disabled'}>${SVG.excel}Excel</button>
+        ${DEMO ? '' : Sesion.activa ? `<span class="rec-sesion" title="Sesión iniciada">${esc(Sesion.correo)}</span><button type="button" class="rec-btn2" data-salir>Salir</button>`
+          : '<button type="button" class="rec-btn2" data-entrar>Iniciar sesión</button>'}</div>`;
+  }
+  function alEntrar() { cargarDia(hoyCo(), true); }   // después de iniciar sesión
+  panel.addEventListener('click', e => {
+    const b = e.target.closest('button'); if (!b || b.disabled) return;
+    if ('entrar' in b.dataset) pedirSesion();
+    else if ('salir' in b.dataset) Sesion.salir().then(() => location.reload());
+    else if (b.dataset.zona) { st.zona = b.dataset.zona; st.tec = tecsZona()[0]?.id || null; st.t = H1; st.sel = null; pintar(); }
+    else if (b.dataset.dia) cargarDia(b.dataset.dia);
+    else if (b.dataset.ir) cargarDia(b.dataset.ir);
+    else if (b.classList.contains('rec-dia')) { const i = panel.querySelector('.rec-fecha input'); try { i.showPicker(); } catch { i.focus(); } }
+    else if (b.dataset.paso) { const ts = tecsZona(), k = ts.indexOf(tecSel()) + +b.dataset.paso; if (ts[k]) { st.tec = ts[k].id; st.t = H1; st.sel = null; pintar(); } }
+    else if ('recargar' in b.dataset) cargarDia(st.dia);
+    else if ('excel' in b.dataset) { const t = tecSel(); if (t) exportarExcel(t); }
+  });
+  panel.addEventListener('change', e => {
+    if (e.target.matches('.rec-tec-sel select')) { st.tec = e.target.value; st.t = H1; st.sel = null; pintar(); }
+    else if (e.target.matches('.rec-fecha input') && e.target.value) cargarDia(e.target.value);
+  });
+
+  /* ===== Capas del mapa ===== */
+  function nuevoMapa(el) {
+    const map = L.map(el, { zoomControl: false });
+    L.control.zoom({ position: 'topright' }).addTo(map);
+    L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}', {
+      attribution: 'Tiles &copy; Esri &mdash; Esri, HERE, Garmin, Intermap, USGS, NGA, FAO, NOAA, &copy; OpenStreetMap contributors, and the GIS user community',
+      maxZoom: 19,
+    }).addTo(map);
+    map._lienzo = L.canvas({ padding: 0.4, tolerance: 6 });
+    return map;
+  }
+  /* Ruta por calles como lista de trazos ({ ll, st }) en el orden de dibujo. color: null = por hora; hasta/desde: solo ese
+     pedazo del día; o.e: dónde está el técnico a la hora «hasta» (si ya se calculó). Un tramo completo sale siempre igual:
+     sus trazos se guardan en el tramo hasta que el servicio de calles le cambie los puntos. */
+  function trazos(t, o = {}) {
+    const peso = o.peso || 5, op = o.op ?? 1, out = [];
+    let e = o.e || null;
+    t.tramos.forEach(x => {
+      let pts = x.pts;
+      if (o.hasta != null && x.t0 >= o.hasta) return;
+      if (o.desde != null && x.t1 <= o.desde) return;
+      if (o.desde == null && (o.hasta == null || (x.t1 <= o.hasta && finTramo(x) <= o.hasta))) {
+        if (o.hasta == null || pts.length >= 2) out.push(...guardados(x, o, peso, op));
+        return;
+      }
+      if (o.hasta != null) {
+        pts = pts.filter(v => v[2] <= o.hasta);
+        if (!e) e = enHora(t, o.hasta);
+        if (x.t1 > o.hasta && e.k === 'mov' && e.x === x) pts = [...pts, [e.ll[0], e.ll[1], o.hasta]];
+        if (pts.length < 2) return;
+      }
+      if (o.desde != null) { pts = pts.filter(v => v[2] >= o.desde); if (pts.length < 2) return; }
+      out.push(...trazosTramo(x, pts, o, peso, op));
+    });
+    return out;
+  }
+  const finTramo = x => { if (x._fin?.pts !== x.pts) x._fin = { pts: x.pts, v: x.pts.reduce((m, v) => Math.max(m, v[2]), -Infinity) }; return x._fin.v; };
+  function guardados(x, o, peso, op) {
+    if (x._trazos?.pts !== x.pts) x._trazos = { pts: x.pts, por: new Map() };
+    const clave = `${peso}|${op}|${o.casco !== false}|${o.color || ''}`;
+    if (!x._trazos.por.has(clave)) x._trazos.por.set(clave, trazosTramo(x, x.pts, o, peso, op));
+    return x._trazos.por.get(clave);
+  }
+  function trazosTramo(x, pts, o, peso, op) {
+    const ll = pts.map(v => [v[0], v[1]]), red = { lineCap: 'round', lineJoin: 'round' };
+    if (x.sinSenal) return [{ ll, st: { color: '#5A6672', weight: 3, dashArray: '3 8', opacity: .9 * op } }];
+    const out = [];
+    if (o.casco !== false) out.push({ ll, st: { color: '#fff', weight: peso + 4, opacity: .95 * op, ...red } });
+    if (o.color) { out.push({ ll, st: { color: o.color, weight: peso, opacity: op, ...red } }); return out; }
+    let run = [pts[0]], b = Math.floor(pts[0][2] / 900);   // un color cada 15 min
+    for (let k = 1; k < pts.length; k++) {
+      run.push(pts[k]); const nb = Math.floor(pts[k][2] / 900);
+      if (nb !== b || k === pts.length - 1) {
+        out.push({ ll: run.map(v => [v[0], v[1]]), st: { color: colorHora((run[0][2] + run[run.length - 1][2]) / 2), weight: peso, opacity: op, ...red } });
+        run = [pts[k]]; b = nb;
+      }
+    }
+    return out;
+  }
+  // una capa de la ruta en el lienzo del mapa: el trazo i se reusa (setStyle / setLatLngs) y solo se crean o quitan los que
+  // faltan o sobran; así al reproducir solo se redibuja lo que cambió
+  function capaRuta(map) {
+    const lineas = [];   // [{ pl, s }]
+    const est = st => ({ color: st.color, weight: st.weight, opacity: st.opacity, dashArray: st.dashArray ?? null, lineCap: st.lineCap ?? 'round', lineJoin: st.lineJoin ?? 'round' });
+    const igualEst = (a, b) => a.color === b.color && a.weight === b.weight && a.opacity === b.opacity && (a.dashArray ?? null) === (b.dashArray ?? null)
+      && (a.lineCap ?? 'round') === (b.lineCap ?? 'round') && (a.lineJoin ?? 'round') === (b.lineJoin ?? 'round');
+    const igualLL = (a, b) => a.length === b.length && a.every((p, k) => p[0] === b[k][0] && p[1] === b[k][1]);
+    return {
+      // pone los trazos; devuelve cuántos se crearon (quedan encima de todo lo del lienzo)
+      poner(lista) {
+        let nuevos = 0;
+        lista.forEach((s, i) => {
+          const l = lineas[i];
+          if (!l) { lineas.push({ pl: L.polyline(s.ll, { renderer: map._lienzo, interactive: false, ...s.st }).addTo(map), s }); nuevos++; return; }
+          if (l.s === s) return;
+          const cambiaEst = !igualEst(l.s.st, s.st), cambiaLL = !igualLL(l.s.ll, s.ll);
+          if (cambiaEst) l.pl.setStyle(est(s.st));
+          if (cambiaLL) l.pl.setLatLngs(s.ll); else if (cambiaEst) l.pl.redraw();
+          l.s = s;
+        });
+        lineas.splice(lista.length).forEach(l => l.pl.remove());
+        return nuevos;
+      },
+      alFrente() { lineas.forEach(l => l.pl.bringToFront()); },
+    };
+  }
+  // las flechas de un tramo (cada 650 m)
+  function flechasTramo(x, cada = 650) {
+    const g = L.layerGroup();
+    g._pts = x.pts;
+    if (x.sinSenal) return g;
+    let acu = cada * .5;
+    for (let k = 1; k < x.pts.length; k++) {
+      const a = x.pts[k - 1], b = x.pts[k], d = dist(a, b); acu += d;
+      if (acu >= cada && d > 8) {
+        acu = 0; const ang = Math.atan2((b[1] - a[1]) * Math.cos(rad(a[0])), b[0] - a[0]) * 180 / Math.PI;
+        L.marker([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], { interactive: false, keyboard: false,
+          icon: L.divIcon({ className: 'rec-flecha', html: `<i style="--r:${ang.toFixed(0)}deg">${SVG.flecha}</i>`, iconSize: [14, 14], iconAnchor: [7, 7] }) }).addTo(g);
+      }
+    }
+    return g;
+  }
+  const htmlPin = (p, extra = '') => `<span class="rec-pin-n ${p.tipo}${extra}" style="--c:${C_PARADA[p.tipo]}">${p.tipo === 'inicio' ? SVG.bandera : p.tipo === 'fin' ? SVG.casa : p.n}</span>`;
+  const iconoPin = p => L.divIcon({ className: 'rec-pin', html: htmlPin(p, st.sel === p ? ' sel' : ''), iconSize: [26, 26], iconAnchor: [13, 13] });
+  function textoParada(p) {
+    const tit = p.tipo === 'inicio' ? 'Inicio de jornada' : p.tipo === 'fin' ? 'Último sitio del día' : `Parada ${p.n}`;
+    const que = p.ot ? `OT <b>${esc(p.ot.ot)}</b> · ${esc(p.ot.tipo)}` : p.tipo === 'otra' ? `Sin orden a menos de ${RADIO_OT} m` : '';
+    const donde = p.ot ? `${esc(p.ot.barrio || p.ot.loc)} · a ${p.ot.dist} m de la orden` : p.dir ? `Cerca de ${esc(p.dir)}` : '';
+    return { tit, que, donde };
+  }
+  function paradas(map, t, alClic) {
+    const g = L.layerGroup();
+    t.paradas.forEach(p => {
+      const tx = textoParada(p);
+      const m = L.marker([p.lat, p.lon], { icon: iconoPin(p), zIndexOffset: p.n ? 500 + p.n : 400, keyboard: false });
+      m.bindTooltip(`<b>${tx.tit} · ${dur(p.salida - p.llegada)}</b><br>${hora(p.llegada)} – ${hora(p.salida)}${tx.que ? '<br>' + tx.que : ''}${tx.donde ? '<br>' + tx.donde : ''}`,
+        { direction: 'bottom', offset: [0, 14], className: 'pt-tip', opacity: 1 });
+      m.on('click', () => alClic(p));
+      m.addTo(g); p._m = m;
+    });
+    return g.addTo(map);
+  }
+  function puntosReportados(map, t) {
+    const g = L.layerGroup();
+    if (!map.getPane('recPuntos')) map.createPane('recPuntos').style.zIndex = 450;
+    const lienzo = map._lienzoPts || (map._lienzoPts = L.canvas({ pane: 'recPuntos', padding: 0.4 }));
+    t.todos.forEach(v => L.circleMarker([v[1], v[2]], { renderer: lienzo, radius: 3, color: '#fff', weight: 1, fillColor: '#0B2338', fillOpacity: .75, interactive: false }).addTo(g));
+    return g;
+  }
+  function iconoTec(t, e) {
+    const k = e.k === 'mov' ? 'mueve' : e.k === 'sin' ? 'sin' : '';
+    const ec = { mov: '#0083BE', ot: '#009A96', otra: '#E0A100', base: '#5A6672', sin: '#98A2AD', fuera: '#5A6672', antes: '#98A2AD' }[e.k] || '#5A6672';
+    const quieto = e.k !== 'mov';   // detenido: encima de la parada, señalándola (el número queda visible debajo)
+    return L.divIcon({ className: 'rec-tec', iconSize: [40, 40], iconAnchor: quieto ? [20, 62] : [20, 20],
+      html: `<div class="rec-tec-p ${k}" style="--tc:${ec}"><span class="rec-av" style="--c:#00406E">${esc(t.ini)}</span>${quieto ? '<span class="rec-punta"></span>' : ''}</div>` });
+  }
+  // setIcon rehace el marcador (y reinicia su animación): solo cuando cambia el estado
+  const ponerIcono = (mk, t, e) => { if (mk._k !== e.k) { mk.setIcon(iconoTec(t, e)); mk._k = e.k; } };
+
+  /* ===== Línea del tiempo (reproductor) ===== */
+  function pista(cont, t, alCambiar) {
+    const d = document.createElement('div'); d.className = 'rec-dock';
+    const horas = [0, 3, 6, 9, 12, 15, 18, 21, 24].map(h => `<span style="left:${pct(h * 3600)}%"${h % 6 ? ' class="h3"' : ''}>${h === 12 ? '12 m.' : `${h % 12 || 12} ${h % 24 < 12 ? 'a. m.' : 'p. m.'}`}</span>`).join('');
+    const segs = t.seg.map(s => `<div class="seg ${s.k}" style="left:${pct(s.t0)}%;width:${Math.max(.25, pct(s.t1) - pct(s.t0))}%"></div>`).join('');
+    const nums = t.paradas.filter(p => p.n).map(p => `<span class="num" style="left:${pct((p.llegada + p.salida) / 2)}%;--c:${C_PARADA[p.tipo]}">${p.n}</span>`).join('');
+    d.innerHTML = `<button type="button" class="rec-play" aria-label="Reproducir el día">${SVG.play}</button>
+      <div class="rec-vel" role="group" aria-label="Velocidad">${[[60, '1 min/s'], [300, '5 min/s'], [900, '15 min/s']].map(([v, n]) => `<button type="button" data-v="${v}" class="${st.vel === v ? 'on' : ''}" aria-pressed="${st.vel === v}">${n}</button>`).join('')}</div>
+      <div class="rec-pista" role="slider" aria-label="Hora del día" aria-valuemin="0" aria-valuemax="24" tabindex="0"><div class="nums">${nums}</div><div class="riel">${segs}</div><div class="grad-h" style="background:${GRAD}"></div><div class="cursor"></div><div class="horas">${horas}</div></div>
+      <div class="ley"><span><i style="--c:#0083BE"></i>En movimiento</span><span><i style="--c:#009A96"></i>Parada en OT</span><span><i style="--c:#F2A900"></i>Otra parada</span><span><i style="--c:#8193A3"></i>Inicio y último sitio</span><span><i style="--c:#B7C1CA"></i>Sin señal</span><span><i style="--c:${GRAD};width:44px"></i>Color de la ruta = hora del día</span>
+        <button type="button" class="rec-completo">Ver el día completo</button></div>`;
+    cont.appendChild(d);
+    L.DomEvent.disableClickPropagation(d); L.DomEvent.disableScrollPropagation(d);   // arrastrar la pista no mueve el mapa
+    const pis = d.querySelector('.rec-pista'), cur = d.querySelector('.cursor'), btn = d.querySelector('.rec-play');
+    const poner = s => {
+      st.t = Math.max(H0, Math.min(H1, s)); cur.style.left = pct(st.t) + '%';
+      pis.setAttribute('aria-valuenow', (st.t / 3600).toFixed(2)); pis.setAttribute('aria-valuetext', hora(st.t));
+      alCambiar(st.t);
+    };
+    const desdeX = x => { const r = pis.querySelector('.riel').getBoundingClientRect(); return H0 + (x - r.left) / r.width * (H1 - H0); };
+    let arrastre = false;
+    pis.addEventListener('pointerdown', e => { arrastre = true; pis.setPointerCapture(e.pointerId); poner(desdeX(e.clientX)); });
+    pis.addEventListener('pointermove', e => { if (arrastre) poner(desdeX(e.clientX)); });
+    pis.addEventListener('pointerup', () => { arrastre = false; });
+    // teclado: flechas = 5 min, Re Pág / Av Pág = 30 min, Inicio / Fin = principio y fin del día
+    pis.addEventListener('keydown', e => {
+      const p = { ArrowLeft: -300, ArrowDown: -300, ArrowRight: 300, ArrowUp: 300, PageDown: -1800, PageUp: 1800 }[e.key];
+      if (p) { e.preventDefault(); poner(st.t + p); }
+      else if (e.key === 'Home') { e.preventDefault(); poner(H0); }
+      else if (e.key === 'End') { e.preventDefault(); poner(H1); }
+    });
+    d.querySelector('.rec-vel').addEventListener('click', e => {
+      const b = e.target.closest('[data-v]'); if (!b) return;
+      st.vel = +b.dataset.v;
+      d.querySelectorAll('[data-v]').forEach(x => { x.classList.toggle('on', x === b); x.setAttribute('aria-pressed', String(x === b)); });
+    });
+    const pausar = () => { st.jugando = false; cancelAnimationFrame(anim); btn.innerHTML = SVG.play; btn.setAttribute('aria-label', 'Reproducir el día'); };
+    d.querySelector('.rec-completo').addEventListener('click', () => { pausar(); poner(H1); });
+    btn.addEventListener('click', () => {
+      if (st.jugando) { pausar(); return; }
+      st.jugando = true; btn.innerHTML = SVG.pausa; btn.setAttribute('aria-label', 'Pausar');
+      if (st.t >= t.r.ult) st.t = Math.max(H0, t.r.ini - 120);
+      let prev = performance.now();
+      const paso = ahora => {
+        const dt = (ahora - prev) / 1000; prev = ahora;
+        poner(st.t + dt * st.vel);
+        if (st.t >= Math.min(H1, t.r.ult + 60)) { pausar(); poner(H1); return; }
+        anim = requestAnimationFrame(paso);
+      };
+      anim = requestAnimationFrame(paso);
+    });
+    poner(st.t);
+    return { poner, pausar };
+  }
+
+  /* ===== Vista de un técnico: indicadores + mapa con reproductor + bitácora del día ===== */
+  function htmlKpis(t) {
+    const r = t.r;
+    return `<div class="rec-kpi" style="--c:#005694"><span><i></i>Recorrido</span><b>${km(r.km)} km</b><small>por las calles</small></div>
+      <div class="rec-kpi" style="--c:#0B2338"><span><i></i>Paradas</span><b>${r.paradas}</b><small>de ${MIN_PARADA / 60} min o más</small></div>
+      <div class="rec-kpi" style="--c:#009A96"><span><i></i>En órdenes</span><b>${r.enOT} <small>de ${r.paradas}</small></b><small>a menos de ${RADIO_OT} m de una OT</small></div>
+      <div class="rec-kpi" style="--c:#0083BE"><span><i></i>En movimiento</span><b>${dur(r.mov)}</b><small>${r.mov > 300 ? km(r.km / (r.mov / 3600)) + ' km/h promedio' : 'casi no se movió'}</small></div>
+      <div class="rec-kpi" style="--c:#E0A100"><span><i></i>Detenido</span><b>${dur(r.det)}</b><small>en paradas de trabajo</small></div>
+      <div class="rec-kpi" style="--c:#851163"><span><i></i>Jornada</span><b>${hm(r.ini)}–${hm(r.fin)}</b><small>${hora(r.ini)} a ${hora(r.fin)}${r.sin ? ` · ${dur(r.sin)} sin señal` : ''}</small></div>`;
+  }
+  function htmlBitacora(t, ev) {
+    const pill = '<span class="rec-ahora">Ahora</span>';
+    return ev.map((s, i) => {
+      if (s.k === 'mov') return `<div class="rec-ev mov" data-i="${i}" style="--lc:${colorHora((s.t0 + s.t1) / 2)}"><div class="eje"></div><div class="caja">${SVG.moto}<span>En camino · <b>${km(s.x.km)} km</b> en ${dur(s.t1 - s.t0)}</span>${pill}<i class="prog"></i></div></div>`;
+      if (s.k === 'sin') return `<div class="rec-ev sinsenal" data-i="${i}"><div class="eje"></div><div class="caja"><b>Sin señal ${dur(s.t1 - s.t0)}</b> · ${hora(s.t0)} a ${hora(s.t1)}${pill}<br>El celular no reportó; el tramo va punteado.<i class="prog"></i></div></div>`;
+      const p = s.p, tx = textoParada(p);
+      const huecos = t.huecos.filter(h => h.t0 >= p.llegada && h.t1 <= p.salida).map(h => `<div class="donde" style="color:#5A6672"><b>Sin señal ${dur(h.t1 - h.t0)}</b> (${hora(h.t0)} a ${hora(h.t1)})</div>`).join('');
+      const que = p.tipo === 'inicio' ? `Inicio del día · sale a las ${hora(p.salida)}` : p.tipo === 'fin' ? `Último sitio del día · último reporte ${hora(t.r.ult)}` : tx.que;
+      return `<div class="rec-ev ${p.tipo}${st.sel === p ? ' sel' : ''}" data-i="${i}" style="--lc:${i ? colorHora(p.llegada) : '#D5DEE6'}"><div class="eje">${htmlPin(p)}</div><div class="caja">
+        <span class="dur">${dur(p.salida - p.llegada)}</span><div class="hora">${hora(p.llegada)} – ${hora(p.salida)}${pill}</div>
+        <div class="que">${que}</div>${tx.donde ? `<div class="donde">${tx.donde}</div>` : ''}${huecos}<i class="prog"></i></div></div>`;
+    }).join('') || `<p class="rec-sub">Con ${t.rep.length === 1 ? 'un solo reporte' : t.rep.length + ' reportes'} no hay paradas ni tramos que mostrar. Último reporte: ${hora(t.r.ult)}</p>`;
+  }
+  function vistaTecnico(c, t) {
+    const gen = generacion;
+    c.innerHTML = `<div class="rec-kpis" id="recKpis">${htmlKpis(t)}</div><div class="rec-a">
+      <div class="rec-card"><div class="rec-mapa" id="recMapa"><div class="rec-reloj" id="recReloj" hidden></div>
+        <div class="rec-calles" id="recCalles" role="status" hidden></div>
+        <div class="rec-toggle"><button type="button" data-seguir class="${st.seguir ? 'on' : ''}" aria-pressed="${st.seguir}" title="Al reproducir, el mapa se mueve para no perder al técnico">Seguir al técnico</button><button type="button" data-p class="${st.puntos ? 'on' : ''}" aria-pressed="${st.puntos}" title="Los reportes tal como llegaron">Puntos reportados (${t.todos.length})</button></div></div></div>
+      <div class="rec-card"><h2>Bitácora del día</h2><p class="rec-sub" id="recSub"></p><div class="rec-bit" id="recBit"></div></div></div>`;
+    const el = $('recMapa'), bit = $('recBit'), reloj = $('recReloj'), aviso = $('recCalles');
+    [reloj, aviso, el.querySelector('.rec-toggle')].forEach(x => { L.DomEvent.disableClickPropagation(x); L.DomEvent.disableScrollPropagation(x); });
+    mapa = nuevoMapa(el);
+    let ultimo = 0, iAhora = -2, completoAntes = null, minAntes = -1, ev = [], filas = [];
+    // lo que falta por recorrer (fondo), lo recorrido (hecha) y lo último, más grueso (estela), en ese orden de dibujo
+    const fondo = capaRuta(mapa), hecha = capaRuta(mapa), estela = capaRuta(mapa), capaFlechas = new Map();
+    const capaPts = puntosReportados(mapa, t); if (st.puntos) capaPts.addTo(mapa);
+    const mk = L.marker([0, 0], { zIndexOffset: 2000, interactive: false, keyboard: false });
+    const subtitulo = () => `${t.nombre} · ${t.r.paradas} paradas, ${t.r.enOT} en órdenes · clic en una para verla en el mapa y reproducir desde ahí`;
+    const irA = i => {
+      const x = ev[i]; if (!x) return;
+      st.sel = x.p || null;
+      t.paradas.forEach(p => p._m && p._m.setIcon(iconoPin(p)));
+      filas.forEach((f, k) => f.classList.toggle('sel', k === i && !!x.p));
+      ctl.poner(x.t0 + 30);
+      const vuelo = !reducirMov();
+      if (x.p) mapa.flyTo([x.p.lat, x.p.lon], 17, { duration: .6, animate: vuelo });
+      else if (x.x) mapa.flyToBounds(L.latLngBounds(x.x.pts.map(v => [v[0], v[1]])), { paddingTopLeft: [60, 60], paddingBottomRight: [60, 150], duration: .6, animate: vuelo });
+    };
+    // ruta, flechas, bitácora e indicadores
+    const pintarRuta = () => {
+      fondo.poner(trazos(t, { color: '#9AA9B7', peso: 4, op: .55 }));
+      t.tramos.forEach(x => capaFlechas.set(x, flechasTramo(x).addTo(mapa)));
+      ev = t.seg.filter(s => !(s.k === 'sin' && s.h));
+      const y = bit.scrollTop; bit.innerHTML = htmlBitacora(t, ev); bit.scrollTop = y;
+      filas = [...bit.querySelectorAll('.rec-ev')];
+      $('recKpis').innerHTML = htmlKpis(t);
+      $('recSub').textContent = subtitulo();
+      iAhora = -2; completoAntes = null; ultimo = 0; minAntes = -1;
+    };
+    pintarRuta();
+    // un tramo que llega ajustado a las calles: cambian su fondo, sus flechas, su km en la bitácora y los indicadores
+    const tramoAjustado = x => {
+      fondo.poner(trazos(t, { color: '#9AA9B7', peso: 4, op: .55 }));
+      const g = capaFlechas.get(x);
+      if (!g || g._pts !== x.pts) { if (g) g.remove(); capaFlechas.set(x, flechasTramo(x).addTo(mapa)); }
+      ev = t.seg.filter(s => !(s.k === 'sin' && s.h));
+      const i = ev.findIndex(s => s.k === 'mov' && s.x === x), b = i >= 0 && filas[i] && filas[i].querySelector('.caja > span > b');
+      if (b && b.textContent !== `${km(x.km)} km`) b.textContent = `${km(x.km)} km`;
+      $('recKpis').innerHTML = htmlKpis(t);
+      $('recSub').textContent = subtitulo();
+      iAhora = -2; completoAntes = null; ultimo = 0; minAntes = -1;
+    };
+    paradas(mapa, t, p => irA(ev.findIndex(x => x.p === p)));
+    // primer y último reporte cuando no caen en una parada (por ejemplo hoy, si sigue en la calle)
+    const R = t.rep, u = R.length - 1, enParada = k => t.paradas.some(p => k >= p.i && k <= p.j);
+    [[0, u === 0 ? 'Único reporte del día' : 'Primer reporte'], ...(u > 0 ? [[u, 'Último reporte']] : [])].forEach(([k, txt]) => {
+      if (enParada(k)) return;
+      const v = R[k];
+      L.marker([v[1], v[2]], { keyboard: false, zIndexOffset: 300,
+        icon: L.divIcon({ className: 'rec-pin', html: `<span class="rec-pin-n" style="--c:#0B2338">${k === 0 && u > 0 ? SVG.bandera : SVG.punto}</span>`, iconSize: [26, 26], iconAnchor: [13, 13] }) })
+        .bindTooltip(`<b>${txt}</b><br>${hora(v[0])}${v[6] ? '<br>Cerca de ' + esc(v[6]) : ''}`, { direction: 'bottom', offset: [0, 14], className: 'pt-tip', opacity: 1 })
+        .addTo(mapa);
+    });
+    const limites = L.latLngBounds(t.todos.map(v => [v[1], v[2]]));
+    mapa.fitBounds(limites.isValid() ? limites : L.latLngBounds([[t.rep[0][1], t.rep[0][2]]]), { paddingTopLeft: [40, 40], paddingBottomRight: [40, 130], maxZoom: 16 });
+    bit.addEventListener('click', e => { const d = e.target.closest('[data-i]'); if (d) irA(+d.dataset.i); });
+    el.querySelector('[data-p]').addEventListener('click', e => {
+      st.puntos = !st.puntos; e.currentTarget.classList.toggle('on', st.puntos); e.currentTarget.setAttribute('aria-pressed', String(st.puntos));
+      st.puntos ? capaPts.addTo(mapa) : capaPts.remove();
+    });
+    el.querySelector('[data-seguir]').addEventListener('click', e => {
+      st.seguir = !st.seguir; e.currentTarget.classList.toggle('on', st.seguir); e.currentTarget.setAttribute('aria-pressed', String(st.seguir));
+    });
+    // lo que cambia con la hora del reproductor
+    const actualizar = s => {
+      const completo = s >= t.r.ult, e = enHora(t, s);
+      if (!completo && e.ll) { mk.setLatLng(e.ll); ponerIcono(mk, t, e); if (!mapa.hasLayer(mk)) mk.addTo(mapa); }
+      else if (mapa.hasLayer(mk)) mk.remove();
+      const ahora = performance.now();
+      if (ahora - ultimo > 120 || !st.jugando) {   // la ruta se redibuja como mucho ~8 veces por segundo
+        ultimo = ahora;
+        const nuevos = hecha.poner(trazos(t, { hasta: s, e }));
+        if (completo) estela.poner([]);
+        else { if (nuevos) estela.alFrente(); estela.poner(trazos(t, { hasta: s, desde: s - 20 * 60, peso: 8, casco: false, e })); }   // lo último, más grueso
+        t.paradas.forEach(p => {   // la opacidad de cada parada, solo si cambia
+          const o = completo || p.llegada <= s ? 1 : .45, pe = p._m && p._m.getElement();
+          if (p._m && (p._m.options.opacity !== o || (pe && pe.style.opacity !== String(o)))) p._m.setOpacity(o);
+        });
+        const i = completo ? -1 : ev.findIndex(x => s >= x.t0 && s <= x.t1);
+        if (i !== iAhora || completo !== completoAntes) {
+          filas.forEach((f, k) => { f.classList.toggle('ahora', k === i); f.classList.toggle('futuro', !completo && ev[k].t0 > s); });
+          if (i >= 0) bit.scrollTo({ top: Math.max(0, filas[i].offsetTop - bit.clientHeight * .3), behavior: st.jugando && !reducirMov() ? 'smooth' : 'auto' });
+          iAhora = i; completoAntes = completo;
+        }
+        if (i >= 0) filas[i].style.setProperty('--prog', Math.min(100, (s - ev[i].t0) / Math.max(1, ev[i].t1 - ev[i].t0) * 100).toFixed(1) + '%');
+        if (st.seguir && st.jugando && !completo && e.ll && !mapa.getBounds().pad(-.18).contains(e.ll)) mapa.panTo(e.ll, { animate: !reducirMov(), duration: .6 });
+      }
+      reloj.hidden = completo;
+      const min = Math.floor(s / 60);
+      if (!completo && (min !== minAntes || !st.jugando)) { minAntes = min; reloj.innerHTML = htmlReloj(t, s, e); }
+    };
+    const ctl = pista(el, t, actualizar);
+    // tramos que aún no están por las calles: se piden a OSRM (uno por segundo) y se guardan para la próxima vez
+    const pendientes = t.tramos.filter(x => !x.sinSenal && !x.ajustado && !x.fallo);
+    if (pendientes.length && PERMITIR_OSRM) (async () => {
+      let hechos = 0, fallos = 0;
+      const mostrar = () => { aviso.hidden = false; aviso.className = 'rec-calles'; aviso.innerHTML = `<i></i>Ajustando el recorrido a las calles… ${hechos} de ${pendientes.length}`; };
+      mostrar();
+      for (const x of pendientes) {
+        if (gen !== generacion) return;
+        const pts = await ajustar(x.seq).catch(() => null);
+        if (pts) {
+          x.pts = pts; x.km = largo(pts) / 1000; x.ajustado = true;
+          Promise.resolve().then(() => guardarCalles(t.id, st.dia, x.clave, pts)).catch(e => console.warn('No se guardó el tramo por calles', e));
+        } else { x.fallo = true; fallos++; }
+        hechos++;
+        if (gen !== generacion) return;
+        resumir(t); tramoAjustado(x); ctl.poner(st.t); mostrar();
+      }
+      if (fallos) { aviso.className = 'rec-calles aviso'; aviso.textContent = `${fallos} ${fallos === 1 ? 'tramo quedó' : 'tramos quedaron'} en línea recta: no respondió el servicio de calles`; }
+      else aviso.hidden = true;
+      pintarBarra();   // el km de la lista de técnicos
+    })();
+  }
+  function htmlReloj(t, s, e) {
+    const pas = t.paradas.filter(p => p.n && p.llegada <= s).length;
+    let est = '', det = '';
+    if (e.k === 'mov') { est = `<span class="rec-estado"><i></i>En movimiento · ${Math.round(e.vel)} km/h</span>`; det = e.sig ? `Va hacia ${e.sig.n ? `la parada ${e.sig.n}` : 'su último sitio'}${e.sig.ot ? ` · OT <b>${esc(e.sig.ot.ot)}</b>` : ''}` : ''; }
+    else if (e.k === 'ot') { est = `<span class="rec-estado ot"><i></i>En la parada ${e.p.n} · desde ${hora(e.desde)}</span>`; det = `OT <b>${esc(e.p.ot.ot)}</b> · ${esc(e.p.ot.tipo)}<br>${esc(e.p.ot.barrio || '')} · lleva ${dur(s - e.desde)}`; }
+    else if (e.k === 'otra') { est = `<span class="rec-estado otra"><i></i>Parada ${e.p.n} sin orden · desde ${hora(e.desde)}</span>`; det = `Lleva ${dur(s - e.desde)} · no hay una OT a menos de ${RADIO_OT} m${e.p.dir ? `<br>Cerca de ${esc(e.p.dir)}` : ''}`; }
+    else if (e.k === 'sin') { est = `<span class="rec-estado sin"><i></i>Sin señal desde ${hora(e.desde)}</span>`; }
+    else if (e.k === 'antes') { est = '<span class="rec-estado sin"><i></i>Aún sin reportes</span>'; }
+    else { est = `<span class="rec-estado sin"><i></i>${e.p && e.p.tipo === 'inicio' ? 'En el inicio de jornada' : 'En su último sitio'}</span>`; }
+    const [a, m, x] = partesDia(st.dia);
+    return `<div class="quien"><span class="rec-av" style="--c:#00406E">${esc(t.ini)}</span>${esc(corto(t.nombre))} · ${SEMANA[new Date(Date.UTC(a, m, x)).getUTCDay()]} ${x} ${MESES[m]}</div>
+      <div class="t">${hm(s)}<small>${ap(s)}</small></div>${est}${det ? `<div class="det">${det}</div>` : ''}
+      <div class="mini"><div>Recorrido<b>${km(kmHasta(t, s))} km</b></div><div>Paradas<b>${pas} de ${t.r.paradas}</b></div><div>En OT<b>${t.paradas.filter(p => p.ot && p.llegada <= s).length}</b></div></div>`;
+  }
+
+  /* ===== Excel (.xlsx real, sin librerías): bitácora y puntos del técnico en ese día ===== */
+  function xmlEsc(s) {
+    return String(s).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '')
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+  function xlsxCol(i) {
+    let s = ''; i++;
+    while (i > 0) { const m = (i - 1) % 26; s = String.fromCharCode(65 + m) + s; i = Math.floor((i - 1) / 26); }
+    return s;
+  }
+  const CRC_TABLA = (() => {
+    const t = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; }
+    return t;
+  })();
+  function crc32(b) {
+    let c = 0xFFFFFFFF;
+    for (let i = 0; i < b.length; i++) c = CRC_TABLA[(c ^ b[i]) & 0xFF] ^ (c >>> 8);
+    return (c ^ 0xFFFFFFFF) >>> 0;
+  }
+  // ZIP sin compresión (método «store»), suficiente para un .xlsx
+  function zipStore(files, tipo) {
+    const enc = new TextEncoder(), partes = [], central = [];
+    let offset = 0;
+    files.forEach(f => {
+      const nombre = enc.encode(f.name), dat = enc.encode(f.data), crc = crc32(dat), size = dat.length;
+      const lh = new DataView(new ArrayBuffer(30));
+      lh.setUint32(0, 0x04034b50, true); lh.setUint16(4, 20, true); lh.setUint16(12, 0x21, true);
+      lh.setUint32(14, crc, true); lh.setUint32(18, size, true); lh.setUint32(22, size, true);
+      lh.setUint16(26, nombre.length, true);
+      partes.push(new Uint8Array(lh.buffer), nombre, dat);
+      const ch = new DataView(new ArrayBuffer(46));
+      ch.setUint32(0, 0x02014b50, true); ch.setUint16(4, 20, true); ch.setUint16(6, 20, true); ch.setUint16(14, 0x21, true);
+      ch.setUint32(16, crc, true); ch.setUint32(20, size, true); ch.setUint32(24, size, true);
+      ch.setUint16(28, nombre.length, true); ch.setUint32(42, offset, true);
+      central.push(new Uint8Array(ch.buffer), nombre);
+      offset += 30 + nombre.length + size;
+    });
+    const cdSize = central.reduce((s, p) => s + p.length, 0);
+    const fin = new DataView(new ArrayBuffer(22));
+    fin.setUint32(0, 0x06054b50, true); fin.setUint16(8, files.length, true); fin.setUint16(10, files.length, true);
+    fin.setUint32(12, cdSize, true); fin.setUint32(16, offset, true);
+    return new Blob([...partes, ...central, new Uint8Array(fin.buffer)], { type: tipo });
+  }
+  function exportarExcel(t) {
+    const [a, m, x] = partesDia(st.dia);
+    const serial = s => (Date.UTC(a, m, x) - Date.UTC(1899, 11, 30)) / 86400000 + s / 86400;
+    const celda = (ref, v, estilo) => {
+      if (v === null || v === undefined || v === '') return '';
+      if (typeof v === 'number') return Number.isFinite(v) ? `<c r="${ref}"${estilo ? ` s="${estilo}"` : ''}><v>${v}</v></c>` : '';
+      return `<c r="${ref}" t="inlineStr"${estilo ? ` s="${estilo}"` : ''}><is><t xml:space="preserve">${xmlEsc(v)}</t></is></c>`;
+    };
+    const ns = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+    const hoja = (cols, filas) => {
+      const ult = xlsxCol(cols.length - 1) + (filas.length + 1);
+      return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="${ns}">`
+        + '<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>'
+        + `<cols>${cols.map((c, i) => `<col min="${i + 1}" max="${i + 1}" width="${c[1]}" customWidth="1"/>`).join('')}</cols><sheetData>`
+        + `<row r="1">${cols.map((c, i) => celda(xlsxCol(i) + 1, c[0], 1)).join('')}</row>`
+        + filas.map((f, j) => `<row r="${j + 2}">${f.map((v, i) => celda(xlsxCol(i) + (j + 2), v, cols[i][2])).join('')}</row>`).join('')
+        + `</sheetData><autoFilter ref="A1:${ult}"/></worksheet>`;
+    };
+    const nombre = t.nombre;
+    const bit = t.seg.filter(s => !(s.k === 'sin' && s.h)).map(s => {
+      const p = s.p, tx = p ? textoParada(p) : null;
+      const que = p ? tx.tit : s.k === 'mov' ? 'En camino' : 'Sin señal';
+      return [nombre, serial(s.t0), serial(s.t1), Math.round((s.t1 - s.t0) / 60), que, s.x && !s.x.sinSenal ? +s.x.km.toFixed(2) : null,
+        p && p.ot ? (/^\d{1,15}$/.test(String(p.ot.ot)) ? +p.ot.ot : p.ot.ot) : null, p && p.ot ? p.ot.tipo : null, p && p.ot ? (p.ot.barrio || p.ot.loc) : null,
+        p && p.ot ? p.ot.dist : null, p ? p.dir : null, p ? +p.lat.toFixed(6) : null, p ? +p.lon.toFixed(6) : null];
+    });
+    const COLS_BIT = [['Técnico', 28], ['Desde', 17, 2], ['Hasta', 17, 2], ['Minutos', 10], ['Qué hizo', 20], ['Km', 8, 3], ['OT', 13], ['Trabajo', 42],
+      ['Barrio', 22], ['Distancia a la OT (m)', 12], ['Dirección aproximada', 42], ['Latitud', 12], ['Longitud', 12]];
+    const pts = t.todos.map(v => [nombre, serial(v[0]), v[1], v[2], v[3] != null ? Math.round(v[3]) : null, v[4], v[5] ? 'Sí' : 'No', v[6]]);
+    const COLS_PTS = [['Técnico', 28], ['Fecha y hora', 17, 2], ['Latitud', 12], ['Longitud', 12], ['Precisión (m)', 12], ['Batería (%)', 11], ['Cargando', 10], ['Dirección', 46]];
+    const estilos = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="${ns}">`
+      + '<numFmts count="2"><numFmt numFmtId="164" formatCode="dd/mm/yyyy hh:mm"/><numFmt numFmtId="165" formatCode="0.00"/></numFmts>'
+      + '<fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font></fonts>'
+      + '<fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>'
+      + '<fill><patternFill patternType="solid"><fgColor rgb="FF003C68"/><bgColor indexed="64"/></patternFill></fill></fills>'
+      + '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>'
+      + '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
+      + '<cellXfs count="4"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
+      + '<xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/>'
+      + '<xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>'
+      + '<xf numFmtId="165" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs>'
+      + '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>';
+    const rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+    const rels = 'http://schemas.openxmlformats.org/package/2006/relationships';
+    const tipo = 'application/vnd.openxmlformats-officedocument.spreadsheetml';
+    const files = [
+      { name: '[Content_Types].xml', data: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        + `<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>`
+        + `<Override PartName="/xl/workbook.xml" ContentType="${tipo}.sheet.main+xml"/>`
+        + `<Override PartName="/xl/worksheets/sheet1.xml" ContentType="${tipo}.worksheet+xml"/><Override PartName="/xl/worksheets/sheet2.xml" ContentType="${tipo}.worksheet+xml"/>`
+        + `<Override PartName="/xl/styles.xml" ContentType="${tipo}.styles+xml"/></Types>` },
+      { name: '_rels/.rels', data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="${rels}"><Relationship Id="rId1" Type="${rel}/officeDocument" Target="xl/workbook.xml"/></Relationships>` },
+      { name: 'xl/workbook.xml', data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="${ns}" xmlns:r="${rel}"><sheets>`
+        + '<sheet name="Bitácora" sheetId="1" r:id="rId1"/><sheet name="Puntos reportados" sheetId="2" r:id="rId2"/></sheets>'
+        + `<definedNames><definedName name="_xlnm._FilterDatabase" localSheetId="0" hidden="1">'Bitácora'!$A$1:$${xlsxCol(COLS_BIT.length - 1)}$${bit.length + 1}</definedName>`
+        + `<definedName name="_xlnm._FilterDatabase" localSheetId="1" hidden="1">'Puntos reportados'!$A$1:$${xlsxCol(COLS_PTS.length - 1)}$${pts.length + 1}</definedName></definedNames></workbook>` },
+      { name: 'xl/_rels/workbook.xml.rels', data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="${rels}">`
+        + `<Relationship Id="rId1" Type="${rel}/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="${rel}/worksheet" Target="worksheets/sheet2.xml"/>`
+        + `<Relationship Id="rId3" Type="${rel}/styles" Target="styles.xml"/></Relationships>` },
+      { name: 'xl/worksheets/sheet1.xml', data: hoja(COLS_BIT, bit) },
+      { name: 'xl/worksheets/sheet2.xml', data: hoja(COLS_PTS, pts) },
+      { name: 'xl/styles.xml', data: estilos },
+    ];
+    const url = URL.createObjectURL(zipStore(files, tipo + '.sheet'));
+    const enlace = document.createElement('a');
+    enlace.href = url;
+    enlace.download = `recorrido_${corto(nombre).replace(/[^\wÁÉÍÓÚÑáéíóúñ]+/g, '_')}_${st.dia}.xlsx`;
+    document.body.appendChild(enlace); enlace.click(); enlace.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  /* ===== Arranque: hoy si ya hay datos; si no, el último día con datos ===== */
+  cargarDia(hoyCo(), true);
+})();
+</script>
+</body>
+</html>
