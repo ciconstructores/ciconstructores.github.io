@@ -143,6 +143,7 @@
   const RADIO = 25;                 // m: un tramo cuenta si su punto medio queda a 25 m o menos del trazo
   const HUECO = 15 * 60;            // s: entre dos reportes más separados no se une el trazo
   const VEL_MAX = 33;               // m/s (≈120 km/h): saltos más rápidos son errores del GPS
+  const VEL_PIE = 2.2;              // m/s (≈8 km/h): solo cuenta red y km GPS lo recorrido caminando (en moto no, como la app de Metrogas)
   const PRECISION_MAX = 150;        // m: se ignoran puntos con más error
   const MARGEN = 300;               // m alrededor de la red para considerar que el técnico estaba en el frente
   const DESFASE = 5 * 3600;         // Colombia UTC-5
@@ -270,6 +271,12 @@
     let f = L ? ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / L : 0; f = Math.max(0, Math.min(1, f));
     return Math.hypot(p[0] - a[0] - f * dx, p[1] - a[1] - f * dy);
   }
+  // un punto suelto cuenta si llegó o salió caminando (con el anterior o el siguiente a ≤ VEL_PIE)
+  function aPie(R, k) {
+    const v = j => { const a = R[j], b = R[j + 1]; if (!a || !b) return Infinity; const dt = b[0] - a[0];
+      return dt > 0 && dt <= HUECO ? Math.hypot((b[2] - a[2]) * 111320 * Math.cos(a[1] * Math.PI / 180), (b[1] - a[1]) * 110574) / dt : Infinity; };
+    return Math.min(v(k - 1), v(k)) <= VEL_PIE;
+  }
   function cubrir(red, a, b, out) {   // tramos con el punto medio a ≤ RADIO del segmento a-b (en metros locales)
     const C = red.C;
     const x0 = Math.floor((Math.min(a[0], b[0]) - RADIO) / C), x1 = Math.floor((Math.max(a[0], b[0]) + RADIO) / C);
@@ -306,11 +313,12 @@
         for (let k = 0; k < R.length; k++) {
           const p = red.P(R[k][1], R[k][2]); if (zonaDe[k] !== red.clave) { trazo = null; continue; }
           sumar(); tec.ini = Math.min(tec.ini, R[k][0]); tec.fin = Math.max(tec.fin, R[k][0]);
-          cubrir(red, p, p, tec.cub);
+          if (aPie(R, k)) cubrir(red, p, p, tec.cub);
           if (k > 0) {
             const q = red.P(R[k - 1][1], R[k - 1][2]), dt = R[k][0] - R[k - 1][0], dm = Math.hypot(p[0] - q[0], p[1] - q[1]);
             if (zonaDe[k - 1] === red.clave && dt <= HUECO && dm / Math.max(dt, 1) <= VEL_MAX) {
-              tec.seg += dt; tec.m += dm; cubrir(red, q, p, tec.cub);
+              tec.seg += dt;
+              if (dm / Math.max(dt, 1) <= VEL_PIE) { tec.m += dm; cubrir(red, q, p, tec.cub); }
               if (!trazo) { trazo = [[R[k - 1][1], R[k - 1][2]]]; z.trazos.push(trazo); }
               trazo.push([R[k][1], R[k][2]]);
             } else trazo = null;
@@ -468,7 +476,7 @@
       <p class="nota"><b>Programa 2026.</b> Solo se cuenta la red que el plano de reseguimiento 2026 marca «por reseguir»; la red reseguida en 2025 no entra en las cifras. La proyección al inicio del periodo descuenta lo recorrido con GPS desde el ${fCorta(I.inicio)} hasta el día anterior al periodo.</p>
       <p class="nota"><b>Red recorrida.</b> Longitud cartográfica de los tramos cuyo punto medio quedó a ${RADIO} m o menos del trazo GPS del día; un tramo cuenta completo. El trazo une reportes seguidos con menos de ${HUECO / 60} min de diferencia; los puntos con error mayor a ${PRECISION_MAX} m y los saltos imposibles no se cuentan. El «avance nuevo» solo cuenta red pendiente que no se había recorrido antes.</p>
       <p class="nota"><b>Lo reportado en los informes CIC.</b> Antes de tener el GPS (y en los días sin él), la red reseguida sale de los informes ya enviados: los metros por día y por diámetro (reporte de Metrogas para Guanentá; «Fin de jornada» para Ocaña) se ubican en los tramos más cercanos, siguiendo la red, a los puntos reportados ese día (poliválvulas, anomalías y fugas). Las cifras cuadran con lo reportado; la ubicación exacta de cada tramo es estimada.</p>
-      <p class="nota"><b>Km GPS y horas.</b> Distancia y tiempo entre reportes seguidos dentro de la zona del frente (red más ${MARGEN} m); incluye desplazamientos y repasos, por eso no coincide con los kilómetros de red. Como el celular reporta aproximadamente cada minuto, el trazo entre dos reportes es una línea recta y puede marcar tramos cercanos que no se caminaron o dejar de marcar algunos recorridos.</p>
+      <p class="nota"><b>Km GPS y horas.</b> Las horas son el tiempo entre reportes seguidos dentro de la zona del frente (red más ${MARGEN} m). Los km GPS y la red recorrida solo cuentan lo recorrido caminando (≤ 8 km/h): lo que el técnico hace en moto no se cuenta, como en la app de Metrogas, que solo graba con la sesión abierta. Los km GPS incluyen repasos, por eso no coincide con los kilómetros de red. Como el celular reporta aproximadamente cada minuto, el trazo entre dos reportes es una línea recta y puede marcar tramos cercanos que no se caminaron o dejar de marcar algunos recorridos.</p>
       <div style="display:flex;gap:30mm;margin-top:26px">
         <div><div class="firma">${esc(I.elabora || ' ')}</div><span class="nota">Elaboró</span></div>
         <div><div class="firma">&nbsp;</div><span class="nota">Revisó</span></div>
