@@ -241,12 +241,14 @@
       return { i, d: t[0], hecho25: t[1] === 1, m: t[2], pts, medio };
     });
     const C = 60, rej = new Map();
-    tramos.forEach(t => { const k = Math.floor(t.medio[0] / C) + ',' + Math.floor(t.medio[1] / C); (rej.get(k) || rej.set(k, []).get(k)).push(t); });
+    tramos.filter(t => !t.hecho25).forEach(t => { const k = Math.floor(t.medio[0] / C) + ',' + Math.floor(t.medio[1] / C); (rej.get(k) || rej.set(k, []).get(k)).push(t); });
+    const rejT = new Map();   // toda la red (también la de 2025): para saber en qué frente está el técnico
+    tramos.forEach(t => { const k = Math.floor(t.medio[0] / C) + ',' + Math.floor(t.medio[1] / C); (rejT.get(k) || rejT.set(k, []).get(k)).push(t); });
     const xs = tramos.map(t => t.medio[0]), ys = tramos.map(t => t.medio[1]);
     const caja = [Math.min(...xs) - MARGEN, Math.min(...ys) - MARGEN, Math.max(...xs) + MARGEN, Math.max(...ys) + MARGEN];
-    const total = tramos.reduce((s, t) => s + t.m, 0);
+    const total = tramos.filter(t => !t.hecho25).reduce((s, t) => s + t.m, 0);   // solo el programa 2026
     const pendiente0 = tramos.filter(t => !t.hecho25).reduce((s, t) => s + t.m, 0);
-    return { clave: j.clave, nombre: j.nombre, centro: j.centro, fuente: j.fuente, diam: j.diam, tramos, valvulas: j.valvulas || [], P, C, rej, caja, total, pendiente0 };
+    return { clave: j.clave, nombre: j.nombre, centro: j.centro, fuente: j.fuente, diam: j.diam, tramos, valvulas: j.valvulas || [], P, C, rej, rejT, caja, total, pendiente0 };
   }
   const dentro = (red, p) => p[0] >= red.caja[0] && p[0] <= red.caja[2] && p[1] >= red.caja[1] && p[1] <= red.caja[3];
   function cercania(red, p) {   // distancia al punto medio de tramo más cercano, o Infinity si pasa de MARGEN
@@ -256,7 +258,7 @@
     for (let r = 0; r <= n; r++) {
       for (let x = cx - r; x <= cx + r; x++) for (let y = cy - r; y <= cy + r; y++) {
         if (Math.max(Math.abs(x - cx), Math.abs(y - cy)) !== r) continue;
-        const l = red.rej.get(x + ',' + y); if (l) for (const t of l) d = Math.min(d, Math.hypot(t.medio[0] - p[0], t.medio[1] - p[1]));
+        const l = red.rejT.get(x + ',' + y); if (l) for (const t of l) d = Math.min(d, Math.hypot(t.medio[0] - p[0], t.medio[1] - p[1]));
       }
       if (d <= r * C) break;
     }
@@ -422,17 +424,17 @@
       <h3>1. Resumen del periodo</h3>
       <div class="kpis">
         <div><b>${I.diasCon}</b><small>Días con recorrido registrado</small></div>
-        <div><b>${kmf(sum('proy0'))} km</b><small>Proyección al inicio del periodo (red por recorrer de ${kmf(I.redes.reduce((s, r) => s + r.total, 0))} km)</small></div>
+        <div><b>${kmf(sum('proy0'))} km</b><small>Proyección al inicio del periodo (red del programa 2026: ${kmf(I.redes.reduce((s, r) => s + r.total, 0))} km)</small></div>
         <div><b>${kmf(sum('redPer'))} km</b><small>Red recorrida en el periodo, sin repetir tramos</small></div>
         <div><b>${kmf(sum('nuevo'))} km</b><small>Avance nuevo (red que no se había recorrido antes)</small></div>
         <div><b>${kmf(gps)} km</b><small>Distancia GPS · ${fh(seg)} h en los frentes</small></div>
         <div><b>${kmf(sum('pendFin'))} km</b><small>Pendiente al cierre del periodo · ${tecs.length} técnico(s)</small></div>
       </div>
       <h3>2. Proyección cartográfica por frente de trabajo</h3>
-      <p class="nota">Kilómetros de red que cada frente tiene por recorrer según el plano de reseguimiento 2026, y cómo quedó al cierre del periodo.</p>
-      <table><thead><tr><th>Frente de trabajo</th><th class="n">Red del frente en cartografía (km)</th><th class="n">Reseguida en 2025 (km)</th><th class="n">Recorrido GPS antes del periodo (km)</th><th class="n">Proyección al inicio del periodo (km)</th><th class="n">Avance nuevo en el periodo (km)</th><th class="n">Pendiente al cierre (km)</th><th class="n">Avance del frente</th></tr></thead><tbody>
-        ${F.map(f => `<tr><td>Red secundaria · ${esc(f.red.nombre)}</td><td class="n">${kmf(f.red.total)}</td><td class="n">${kmf(f.r25)}</td><td class="n">${kmf(f.gpsPrev)}</td><td class="n">${kmf(f.proy0)}</td><td class="n">${kmf(f.nuevo)}</td><td class="n">${kmf(f.pendFin)}</td><td class="n">${nf((1 - f.pendFin / f.red.total) * 100, 1)} %</td></tr>`).join('')}
-        <tr class="tot"><td>Total</td><td class="n">${kmf(I.redes.reduce((s, r) => s + r.total, 0))}</td><td class="n">${kmf(sum('r25'))}</td><td class="n">${kmf(sum('gpsPrev'))}</td><td class="n">${kmf(sum('proy0'))}</td><td class="n">${kmf(sum('nuevo'))}</td><td class="n">${kmf(sum('pendFin'))}</td><td></td></tr>
+      <p class="nota">Solo cuenta la red del programa 2026 (la que el plano de reseguimiento 2026 marca «por reseguir»); la reseguida en 2025 no entra. Muestra cómo quedó cada frente al cierre del periodo.</p>
+      <table><thead><tr><th>Frente de trabajo</th><th class="n">Red del programa 2026 (km)</th><th class="n">Recorrido GPS antes del periodo (km)</th><th class="n">Proyección al inicio del periodo (km)</th><th class="n">Avance nuevo en el periodo (km)</th><th class="n">Pendiente al cierre (km)</th><th class="n">Avance del frente</th></tr></thead><tbody>
+        ${F.map(f => `<tr><td>Red secundaria · ${esc(f.red.nombre)}</td><td class="n">${kmf(f.red.total)}</td><td class="n">${kmf(f.gpsPrev)}</td><td class="n">${kmf(f.proy0)}</td><td class="n">${kmf(f.nuevo)}</td><td class="n">${kmf(f.pendFin)}</td><td class="n">${nf((1 - f.pendFin / f.red.total) * 100, 1)} %</td></tr>`).join('')}
+        <tr class="tot"><td>Total</td><td class="n">${kmf(I.redes.reduce((s, r) => s + r.total, 0))}</td><td class="n">${kmf(sum('gpsPrev'))}</td><td class="n">${kmf(sum('proy0'))}</td><td class="n">${kmf(sum('nuevo'))}</td><td class="n">${kmf(sum('pendFin'))}</td><td></td></tr>
       </tbody></table>
       <h3>3. Recorrido por día</h3>
       ${filas.length ? `<table><thead><tr><th>Fecha</th><th>Frente de trabajo</th><th class="n">Téc.</th><th class="n">Horas</th><th class="n">Km GPS</th><th class="n">Proyección inicial del día (km)</th><th class="n">Red recorrida en el día (km)</th><th class="n">Avance nuevo (km)</th><th class="n">Pendiente al cierre (km)</th></tr></thead><tbody>
@@ -453,7 +455,7 @@
       </tbody></table>` : '<p class="nota">Sin técnicos en los frentes en este periodo.</p>'}
       <h3>Notas de método</h3>
       <p class="nota"><b>Fuente.</b> Ubicación GPS de los celulares de los técnicos (ubicación compartida de Google, leída cada minuto por el robot de CIC y guardada en la base de CIC). Red de cada frente tomada del plano «${esc(I.redes[0].fuente || 'Reseguimiento 2026')}».</p>
-      <p class="nota"><b>Proyección cartográfica.</b> Longitud de la red del frente según el plano. «Reseguida en 2025» es lo que el plano ya marca como reseguido; la proyección al inicio del periodo descuenta, además, lo recorrido con GPS desde el ${fCorta(I.inicio)} hasta el día anterior al periodo.</p>
+      <p class="nota"><b>Programa 2026.</b> Solo se cuenta la red que el plano de reseguimiento 2026 marca «por reseguir»; la red reseguida en 2025 no entra en las cifras. La proyección al inicio del periodo descuenta lo recorrido con GPS desde el ${fCorta(I.inicio)} hasta el día anterior al periodo.</p>
       <p class="nota"><b>Red recorrida.</b> Longitud cartográfica de los tramos cuyo punto medio quedó a ${RADIO} m o menos del trazo GPS del día; un tramo cuenta completo. El trazo une reportes seguidos con menos de ${HUECO / 60} min de diferencia; los puntos con error mayor a ${PRECISION_MAX} m y los saltos imposibles no se cuentan. El «avance nuevo» solo cuenta red pendiente que no se había recorrido antes.</p>
       <p class="nota"><b>Km GPS y horas.</b> Distancia y tiempo entre reportes seguidos dentro de la zona del frente (red más ${MARGEN} m); incluye desplazamientos y repasos, por eso no coincide con los kilómetros de red. Como el celular reporta aproximadamente cada minuto, el trazo entre dos reportes es una línea recta y puede marcar tramos cercanos que no se caminaron o dejar de marcar algunos recorridos.</p>
       <div style="display:flex;gap:30mm;margin-top:26px">
@@ -476,7 +478,7 @@
       <div class="pl-mapa"><h2>RECORRIDO ${esc(red.nombre.toUpperCase())} · ${fCorta(I.desde)} AL ${fCorta(I.hasta)}</h2>
         <div id="mapaPlano"></div>
         <div class="pl-info"><b>INFORMACIÓN TÉCNICA · ${esc(red.nombre.toUpperCase())}</b><br>
-          Red de reseguimiento del frente: ${kmf(red.total, 1)} km (${red.tramos.length} tramos). Reseguida en 2025 según plano: ${kmf(f.r25, 1)} km.<br>
+          Red del programa 2026 del frente: ${kmf(red.total, 1)} km (${red.tramos.filter(t => !t.hecho25).length} tramos).<br>
           Proyección al inicio del periodo: ${kmf(f.proy0, 1)} km · Red recorrida en el periodo (sin repetir): ${kmf(f.redPer, 1)} km.<br>
           Avance nuevo en el periodo: ${kmf(f.nuevo, 1)} km · Pendiente al cierre: ${kmf(f.pendFin, 1)} km · Avance del frente: ${pctTxt(red.total - f.pendFin)}.<br>
           Avance nuevo por diámetro: ${red.diam.map((d, k) => f.dNuevo[k] ? `Ø${esc(d)} ${kmf(f.dNuevo[k], 1)} km` : '').filter(Boolean).join(' · ') || '—'}</div>
@@ -485,10 +487,10 @@
       <div class="pl-lado">
         <div class="pl-caja"><h4>CENTRO OPERATIVO</h4><table><tr><td><b>DEPARTAMENTO:</b></td><td>${esc(I.C.depto)}</td></tr><tr><td><b>MUNICIPIO:</b></td><td>${esc(I.C.municipio)}</td></tr><tr><td><b>FRENTE:</b></td><td>${esc(red.nombre.toUpperCase())}</td></tr><tr><td><b>PERIODO:</b></td><td>${fCorta(I.desde)} al ${fCorta(I.hasta)}</td></tr></table></div>
         <div class="pl-caja ley"><h4>LEYENDA</h4>
-          <div><i style="background:${COL.per}"></i>Recorrida en el periodo: ${km1(f.periodo)} km</div>
-          <div><i style="background:${COL.antes}"></i>Recorrida con GPS antes del periodo: ${km1(new Set([...f.previo].filter(i => !f.periodo.has(i))))} km</div>
-          <div><i style="background:${COL.r25}"></i>Reseguida en 2025 (plano): ${kmf(f.r25, 1)} km</div>
-          <div><i style="background:${COL.pend}"></i>Pendiente al cierre: ${kmf(f.pendFin, 1)} km</div>
+          <div><i style="background:${COL.per}"></i>Reseguida 2026 en el periodo: ${km1(f.periodo)} km</div>
+          <div><i style="background:${COL.antes}"></i>Reseguida 2026 antes del periodo: ${km1(new Set([...f.previo].filter(i => !f.periodo.has(i))))} km</div>
+          <div><i class="l" style="background:#9AA3AB"></i>No entra en 2026 (reseguida en 2025)</div>
+          <div><i style="background:${COL.pend}"></i>Pendiente 2026 al cierre: ${kmf(f.pendFin, 1)} km</div>
           <div><i class="l" style="background:${COL.gps}"></i>Trazo GPS de los técnicos</div>
           <div><i style="width:3.2mm;height:3.2mm;border-radius:50%;background:#FFE600;border:.3mm solid #111;margin:0 4.4mm"></i>Poliválvula de anillo (${red.valvulas.filter(v => !v[0]).length})</div>
           <div><i style="width:3.2mm;height:3.2mm;border-radius:50%;background:#E60000;border:.3mm solid #111;margin:0 4.4mm"></i>Poliválvula de troncal (${red.valvulas.filter(v => v[0]).length})</div>
@@ -508,7 +510,7 @@
     const lienzo = L.canvas({ padding: 0.5 });
     const capa = (lista, color, w) => lista.forEach(t => L.polyline(t.pts, { renderer: lienzo, color, weight: w, opacity: 1, interactive: false }).addTo(mapa));
     const T = red.tramos;
-    capa(T.filter(t => t.hecho25 && !f.periodo.has(t.i) && !f.previo.has(t.i)), COL.r25, 2.6);
+    capa(T.filter(t => t.hecho25), '#9AA3AB', 1.2);
     capa(T.filter(t => !t.hecho25 && !f.periodo.has(t.i) && !f.previo.has(t.i)), COL.pend, 2.6);
     capa(T.filter(t => f.previo.has(t.i) && !f.periodo.has(t.i)), COL.antes, 3);
     capa(T.filter(t => f.periodo.has(t.i)), COL.per, 3.4);
