@@ -746,14 +746,23 @@
       const b = map.getBounds();
       Object.entries(ZR).forEach(([c, z]) => { if (b.intersects(L.latLngBounds([z[0], z[1]], [z[2], z[3]]))) cargar(c); });
     }
+    const IR = [['Ocaña', [8.2405, -73.3530], 15], ['San Gil', [6.5530, -73.1330], 15], ['Socorro', [6.4680, -73.2600], 15]];
     const Boton = L.Control.extend({ options: { position: 'bottomleft' }, onAdd() {
-      const d = L.DomUtil.create('button', 'cic-red-btn');
-      d.type = 'button'; d.title = 'Mostrar u ocultar la red de Metrogas y las poliválvulas (se ve con el mapa acercado)';
-      d.style.cssText = 'font:600 12px system-ui,sans-serif;padding:6px 10px;border-radius:8px;border:1px solid rgba(0,0,0,.25);cursor:pointer;box-shadow:0 1px 4px rgba(0,0,0,.2)';
+      const caja = L.DomUtil.create('div', 'cic-red-caja');
+      caja.style.cssText = 'display:flex;flex-wrap:wrap;gap:5px;align-items:center;background:rgba(255,255,255,.95);padding:6px;border-radius:10px;box-shadow:0 1px 6px rgba(0,0,0,.25);font:600 12px system-ui,sans-serif;max-width:calc(100vw - 30px)';
+      const est = 'font:600 12px system-ui,sans-serif;padding:6px 10px;border-radius:7px;border:1px solid rgba(0,0,0,.2);cursor:pointer;background:#fff;color:#0B2338;min-height:32px';
+      const d = L.DomUtil.create('button', 'cic-red-btn', caja);
+      d.type = 'button'; d.title = 'Mostrar u ocultar la red de Metrogas y las poliválvulas'; d.style.cssText = est;
       const pintar = () => { d.innerHTML = `<span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:#FFE600;border:1px solid #222;margin-right:5px;vertical-align:-1px"></span>Red y válvulas: ${visible ? 'sí' : 'no'}`; d.style.background = visible ? '#fff' : '#e8e8e8'; d.setAttribute('aria-pressed', String(visible)); };
-      pintar(); L.DomEvent.disableClickPropagation(d);
+      pintar();
       d.addEventListener('click', () => { visible = !visible; try { localStorage.setItem(LLAVE, visible ? '1' : '0'); } catch {} pintar(); revisar(); });
-      return d; } });
+      const t = L.DomUtil.create('span', '', caja); t.textContent = 'Ver red en:'; t.style.cssText = 'margin-left:4px;color:#555';
+      IR.forEach(([nombre, c, z]) => {
+        const x = L.DomUtil.create('button', 'cic-red-ir', caja); x.type = 'button'; x.textContent = nombre; x.style.cssText = est.replace('background:#fff', 'background:#E3EEF8');
+        x.addEventListener('click', () => { if (!visible) { visible = true; try { localStorage.setItem(LLAVE, '1'); } catch {} pintar(); } map.setView(c, z); revisar(); });
+      });
+      L.DomEvent.disableClickPropagation(caja); L.DomEvent.disableScrollPropagation(caja);
+      return caja; } });
     new Boton().addTo(map);
     map.on('moveend zoomend', revisar);
     map.whenReady(revisar);
