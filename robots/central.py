@@ -23,7 +23,7 @@ SIN_VENTANA = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 VENTANA_NUEVA = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
 REINTENTO_SEG = 30          # si un robot continuo se cae, se vuelve a abrir a los 30 s
 MAX_ROBOTS = 5
-VERSION = "2026.12.11-3"
+VERSION = "2026.12.11-4"
 ACTUALIZAR_URL = "https://ciconstructores.github.io/robots/"   # aquí se publican las versiones nuevas
 REVISAR_ACTUALIZACION_SEG = 120                                  # cada 2 min mira si hay versión nueva
 REINICIAR_CODIGO = 5                                             # el .bat vuelve a abrir la Central con este código
@@ -162,6 +162,48 @@ def python_exe():
     if exe.lower().endswith("pythonw.exe"):
         exe = exe[:-5] + ".exe"
     return exe
+
+
+# ---------------------------------------------------------------- teclado (Windows)
+def teclado_windows():
+    """Lee SOLO teclas pulsadas de verdad. Windows Terminal mete en la entrada señales internas
+    (foco, tamaño, respuestas) como si fueran teclas con código virtual 0: esas se descartan."""
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.windll.kernel32
+
+    class KEY(ctypes.Structure):
+        _fields_ = [("bKeyDown", wintypes.BOOL), ("wRepeatCount", wintypes.WORD), ("wVirtualKeyCode", wintypes.WORD),
+                    ("wVirtualScanCode", wintypes.WORD), ("uChar", wintypes.WCHAR), ("dwControlKeyState", wintypes.DWORD)]
+
+    class EV(ctypes.Union):
+        _fields_ = [("KeyEvent", KEY), ("pad", ctypes.c_byte * 16)]
+
+    class REC(ctypes.Structure):
+        _fields_ = [("EventType", wintypes.WORD), ("Event", EV)]
+
+    h = k32.GetStdHandle(-10)
+    rec = REC(); n = wintypes.DWORD(); leidos = wintypes.DWORD()
+
+    def leer():
+        while True:
+            if not k32.GetNumberOfConsoleInputEvents(h, ctypes.byref(n)) or n.value == 0:
+                return None
+            if not k32.ReadConsoleInputW(h, ctypes.byref(rec), 1, ctypes.byref(leidos)):
+                return None
+            if rec.EventType != 1:
+                continue
+            ke = rec.Event.KeyEvent
+            if not ke.bKeyDown or ke.wVirtualKeyCode == 0 or not ke.uChar:
+                continue                       # no es una tecla real
+            return ke.uChar
+
+    try:
+        leer()  # prueba
+        return leer
+    except Exception:
+        import msvcrt
+        return lambda: msvcrt.getwch() if msvcrt.kbhit() else None
 
 
 # ---------------------------------------------------------------- configuración
@@ -873,7 +915,10 @@ class Central:
                 self.decir("Este robot no usa sesión de Google"); return
             self.decir("Se abre Chrome: entra con la cuenta de rastreo y cierra la ventana", 15); self.en_hilo(r.sesion_google)
         elif k == "h":
-            self.cambiar_horario(r, live)
+            if time.time() - getattr(self, "confirmar_h", 0) < 4:
+                self.confirmar_h = 0; self.cambiar_horario(r, live)
+            else:
+                self.confirmar_h = time.time(); self.decir("Pulsa H otra vez para cambiar el horario")
 
     def cambiar_horario(self, r, live):
         live.stop()
@@ -907,8 +952,10 @@ class Central:
             r.anotar(msg, "info"); con.print(f"\n  {msg}", style=f"bold {AMB if msg.startswith('No') else VER}"); self.decir(msg, 6)
             time.sleep(1.5)
         if ES_WIN:
-            import msvcrt
-            while msvcrt.kbhit(): msvcrt.getwch()
+            try:
+                import ctypes; ctypes.windll.kernel32.FlushConsoleInputBuffer(ctypes.windll.kernel32.GetStdHandle(-10))
+            except Exception:
+                pass
         self.inicio_teclas = time.time()
         live.start(refresh=True)
 
@@ -916,8 +963,7 @@ class Central:
     def correr(self):
         consola = Console()
         if ES_WIN:
-            import msvcrt
-            leer = lambda: msvcrt.getwch() if msvcrt.kbhit() else None
+            leer = teclado_windows()
         else:
             import select, termios, tty
             fd = sys.stdin.fileno(); viejo = termios.tcgetattr(fd); tty.setcbreak(fd)
