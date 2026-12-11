@@ -147,7 +147,7 @@
   const MARGEN = 300;               // m alrededor de la red para considerar que el técnico estaba en el frente
   const DESFASE = 5 * 3600;         // Colombia UTC-5
   const MAX_DIAS = 92;
-  const INICIO_DEFECTO = '2026-12-11';   // primer día con GPS de los técnicos
+  const INICIO_DEFECTO = '2026-11-27';   // inicio del reseguimiento 2026 de CIC (Guanentá 27/11; Ocaña 10/12)
   const CONTRATO = 'n.º 102 — Compañía de Ingenieros Constructores';
   const COL = { pend: '#F07A12', r25: '#2FA44F', antes: '#7FB7E6', per: '#0B3EA8', gps: '#C0127A' };
 
@@ -197,6 +197,7 @@
   const cargarRed = clave => (redCache[clave] ||= pedirApi(`/storage/v1/object/authenticated/red/${clave}.json`).then(prepararRed));
   // para probar sin Supabase: window.CIC_PRUEBA = { red: {clave: json}, dia: dia => ({dia, reportes}) }
   const fuenteRed = clave => window.CIC_PRUEBA ? Promise.resolve(prepararRed(window.CIC_PRUEBA.red[clave])) : cargarRed(clave);
+  const fuenteInf = () => window.CIC_PRUEBA ? Promise.resolve(window.CIC_PRUEBA.inf || {}) : pedirApi('/storage/v1/object/authenticated/red/avance_informes.json').catch(() => ({}));
   const fuenteDia = dia => window.CIC_PRUEBA ? Promise.resolve(window.CIC_PRUEBA.dia(dia)) : rpc('recorridos_dia', { p_dia: dia });
 
   const dlg = document.getElementById('entrar'), fEnt = document.getElementById('entrar-form');
@@ -334,12 +335,20 @@
     try {
       estado('Cargando la red de los frentes…');
       const redes = await Promise.all(CENTROS[centro].zonas.map(fuenteRed));
+      const inf = await fuenteInf();
       const porDia = new Map(); let hechos = 0;
       const pintarAvance = () => estado(`Leyendo el GPS de los técnicos: ${hechos} de ${dias.length} días…<div class="barra"><i style="width:${hechos / dias.length * 100}%"></i></div>`);
       pintarAvance();
       const cola = dias.slice();
       await Promise.all([0, 1, 2].map(async () => {
         while (cola.length) { const d = cola.shift(); porDia.set(d, analizarDia(await fuenteDia(d), redes)); hechos++; pintarAvance(); }
+      }));
+      redes.forEach(r => { r.infPrevio = null; });
+      // lo reportado en los informes CIC (estimado por tramo) se suma como recorrido de ese día
+      redes.forEach(red => (inf[red.clave] || []).forEach(([i, f]) => {
+        const t = red.tramos[i]; if (!t || t.hecho25) return;
+        if (f < inicio || !porDia.has(f)) { if (f < desde) (red.infPrevio ||= new Set()).add(i); return; }
+        porDia.get(f)[red.clave].cubiertos.add(i); (porDia.get(f)[red.clave].inf ||= new Set()).add(i);
       }));
       INF = calcular(centro, redes, dias, porDia, desde, hasta, inicio);
       pintarInforme(INF);
@@ -359,6 +368,7 @@
     const frentes = redes.map(red => {
       const previo = new Set(), periodo = new Set();
       dias.filter(d => d < desde).forEach(d => porDia.get(d)[red.clave].cubiertos.forEach(i => previo.add(i)));
+      (red.infPrevio || []).forEach(i => previo.add(i));
       const largo = set => [...set].reduce((s, i) => s + red.tramos[i].m, 0);
       const esPend = i => !red.tramos[i].hecho25;
       const pendPrev = [...previo].filter(esPend);
@@ -366,7 +376,7 @@
       const vistos = new Set(previo), filas = [];
       let pend = proy0;
       dias.filter(d => d >= desde).forEach(d => {
-        const z = porDia.get(d)[red.clave]; if (!z.tecs.size) return;
+        const z = porDia.get(d)[red.clave]; if (!z.tecs.size && !z.cubiertos.size) return;
         const nuevo = [...z.cubiertos].filter(i => esPend(i) && !vistos.has(i));
         const porD = red.diam.map(() => 0); z.cubiertos.forEach(i => porD[red.tramos[i].d] += red.tramos[i].m);
         const fila = { dia: d, tecs: z.tecs.size, seg: [...z.tecs.values()].reduce((s, t) => s + t.seg, 0), gps: [...z.tecs.values()].reduce((s, t) => s + t.m, 0),
@@ -432,7 +442,7 @@
       </div>
       <h3>2. Proyección cartográfica por frente de trabajo</h3>
       <p class="nota">Solo cuenta la red del programa 2026 (la que el plano de reseguimiento 2026 marca «por reseguir»); la reseguida en 2025 no entra. Muestra cómo quedó cada frente al cierre del periodo.</p>
-      <table><thead><tr><th>Frente de trabajo</th><th class="n">Red del programa 2026 (km)</th><th class="n">Recorrido GPS antes del periodo (km)</th><th class="n">Proyección al inicio del periodo (km)</th><th class="n">Avance nuevo en el periodo (km)</th><th class="n">Pendiente al cierre (km)</th><th class="n">Avance del frente</th></tr></thead><tbody>
+      <table><thead><tr><th>Frente de trabajo</th><th class="n">Red del programa 2026 (km)</th><th class="n">Reseguido antes del periodo (km)</th><th class="n">Proyección al inicio del periodo (km)</th><th class="n">Avance nuevo en el periodo (km)</th><th class="n">Pendiente al cierre (km)</th><th class="n">Avance del frente</th></tr></thead><tbody>
         ${F.map(f => `<tr><td>Red secundaria · ${esc(f.red.nombre)}</td><td class="n">${kmf(f.red.total)}</td><td class="n">${kmf(f.gpsPrev)}</td><td class="n">${kmf(f.proy0)}</td><td class="n">${kmf(f.nuevo)}</td><td class="n">${kmf(f.pendFin)}</td><td class="n">${nf((1 - f.pendFin / f.red.total) * 100, 1)} %</td></tr>`).join('')}
         <tr class="tot"><td>Total</td><td class="n">${kmf(I.redes.reduce((s, r) => s + r.total, 0))}</td><td class="n">${kmf(sum('gpsPrev'))}</td><td class="n">${kmf(sum('proy0'))}</td><td class="n">${kmf(sum('nuevo'))}</td><td class="n">${kmf(sum('pendFin'))}</td><td></td></tr>
       </tbody></table>
@@ -457,6 +467,7 @@
       <p class="nota"><b>Fuente.</b> Ubicación GPS de los celulares de los técnicos (ubicación compartida de Google, leída cada minuto por el robot de CIC y guardada en la base de CIC). Red de cada frente tomada del plano «${esc(I.redes[0].fuente || 'Reseguimiento 2026')}».</p>
       <p class="nota"><b>Programa 2026.</b> Solo se cuenta la red que el plano de reseguimiento 2026 marca «por reseguir»; la red reseguida en 2025 no entra en las cifras. La proyección al inicio del periodo descuenta lo recorrido con GPS desde el ${fCorta(I.inicio)} hasta el día anterior al periodo.</p>
       <p class="nota"><b>Red recorrida.</b> Longitud cartográfica de los tramos cuyo punto medio quedó a ${RADIO} m o menos del trazo GPS del día; un tramo cuenta completo. El trazo une reportes seguidos con menos de ${HUECO / 60} min de diferencia; los puntos con error mayor a ${PRECISION_MAX} m y los saltos imposibles no se cuentan. El «avance nuevo» solo cuenta red pendiente que no se había recorrido antes.</p>
+      <p class="nota"><b>Lo reportado en los informes CIC.</b> Antes de tener el GPS (y en los días sin él), la red reseguida sale de los informes ya enviados: los metros por día y por diámetro (reporte de Metrogas para Guanentá; «Fin de jornada» para Ocaña) se ubican en los tramos más cercanos, siguiendo la red, a los puntos reportados ese día (poliválvulas, anomalías y fugas). Las cifras cuadran con lo reportado; la ubicación exacta de cada tramo es estimada.</p>
       <p class="nota"><b>Km GPS y horas.</b> Distancia y tiempo entre reportes seguidos dentro de la zona del frente (red más ${MARGEN} m); incluye desplazamientos y repasos, por eso no coincide con los kilómetros de red. Como el celular reporta aproximadamente cada minuto, el trazo entre dos reportes es una línea recta y puede marcar tramos cercanos que no se caminaron o dejar de marcar algunos recorridos.</p>
       <div style="display:flex;gap:30mm;margin-top:26px">
         <div><div class="firma">${esc(I.elabora || ' ')}</div><span class="nota">Elaboró</span></div>
