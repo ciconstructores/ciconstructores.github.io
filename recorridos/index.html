@@ -789,6 +789,57 @@
   });
 
   /* ===== Capas del mapa ===== */
+  /* ===== Red Metrogas y poliválvulas (planos de reseguimiento 2026, guardados en Supabase Storage, bucket privado «red») ===== */
+  function redMetrogas(map) {
+    const ZR = { oca1: [8.1687, -73.35725, 8.25346, -73.30335], oca2: [8.22966, -73.37335, 8.26341, -73.35839],
+      gua1: [6.43841, -73.27322, 6.50747, -73.19817], gua2: [6.50746, -73.20646, 6.62495, -73.10653] };
+    const ZOOM_MIN = 13, LLAVE = 'cic-red-visible';
+    let visible = true; try { visible = localStorage.getItem(LLAVE) !== '0'; } catch {}
+    if (!map.getPane('red')) { map.createPane('red'); map.getPane('red').style.zIndex = 350; }
+    const lienzo = L.canvas({ pane: 'red', padding: 0.3 });
+    const grupo = L.layerGroup(), cargadas = {};
+    const COLOR = ['#2E6FD8', '#9B2FD6', '#E03A3A', '#46B83A'];   // 3/4", 1", 2", 3"
+    async function cargar(clave) {
+      if (cargadas[clave]) return; cargadas[clave] = 1;
+      try {
+        let j;
+        for (let i = 0; ; i++) {
+          const r = await fetch(`${SUPABASE.url}/storage/v1/object/authenticated/red/${clave}.json`, { headers: { apikey: SUPABASE.clave, Authorization: 'Bearer ' + await Sesion.token(i > 0) } });
+          if (r.status === 401 && !i) continue;
+          if (!r.ok) throw new Error('HTTP ' + r.status);
+          j = await r.json(); break;
+        }
+        const g = L.layerGroup();
+        j.tramos.forEach(t => {
+          const pts = []; for (let k = 3; k < t.length; k += 2) pts.push([t[k], t[k + 1]]);
+          L.polyline(pts, { renderer: lienzo, pane: 'red', color: COLOR[t[0]] || '#2E6FD8', weight: 2, opacity: 0.55, interactive: false }).addTo(g);
+        });
+        (j.valvulas || []).forEach(([tipo, cod, lat, lon]) => {
+          L.circleMarker([lat, lon], { pane: 'red', renderer: lienzo, radius: 5, weight: 1.2, color: tipo ? '#3D0000' : '#1A1A1A', fillColor: tipo ? '#E60000' : '#FFE600', fillOpacity: 1 })
+            .bindTooltip(`<b>${cod || 'Sin código'}</b><br>Poliválvula de ${tipo ? 'troncal' : 'anillo'} · ${j.nombre}`, { direction: 'top', offset: [0, -4] }).addTo(g);
+        });
+        g.addTo(grupo);
+      } catch (e) { delete cargadas[clave]; console.warn('Red Metrogas ' + clave + ': ' + e.message); }
+    }
+    function revisar() {
+      const on = visible && map.getZoom() >= ZOOM_MIN;
+      if (on && !map.hasLayer(grupo)) grupo.addTo(map); else if (!on && map.hasLayer(grupo)) map.removeLayer(grupo);
+      if (!on) return;
+      const b = map.getBounds();
+      Object.entries(ZR).forEach(([c, z]) => { if (b.intersects(L.latLngBounds([z[0], z[1]], [z[2], z[3]]))) cargar(c); });
+    }
+    const Boton = L.Control.extend({ options: { position: 'bottomleft' }, onAdd() {
+      const d = L.DomUtil.create('button', 'cic-red-btn');
+      d.type = 'button'; d.title = 'Mostrar u ocultar la red de Metrogas y las poliválvulas (se ve con el mapa acercado)';
+      d.style.cssText = 'font:600 12px system-ui,sans-serif;padding:6px 10px;border-radius:8px;border:1px solid rgba(0,0,0,.25);cursor:pointer;box-shadow:0 1px 4px rgba(0,0,0,.2)';
+      const pintar = () => { d.innerHTML = `<span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:#FFE600;border:1px solid #222;margin-right:5px;vertical-align:-1px"></span>Red y válvulas: ${visible ? 'sí' : 'no'}`; d.style.background = visible ? '#fff' : '#e8e8e8'; d.setAttribute('aria-pressed', String(visible)); };
+      pintar(); L.DomEvent.disableClickPropagation(d);
+      d.addEventListener('click', () => { visible = !visible; try { localStorage.setItem(LLAVE, visible ? '1' : '0'); } catch {} pintar(); revisar(); });
+      return d; } });
+    new Boton().addTo(map);
+    map.on('moveend zoomend', revisar);
+    map.whenReady(revisar);
+  }
   function nuevoMapa(el) {
     const map = L.map(el, { zoomControl: false });
     L.control.zoom({ position: 'topright' }).addTo(map);
@@ -797,6 +848,7 @@
       maxZoom: 19,
     }).addTo(map);
     map._lienzo = L.canvas({ padding: 0.4, tolerance: 6 });
+    redMetrogas(map);
     return map;
   }
   /* Ruta por calles como lista de trazos ({ ll, st }) en el orden de dibujo. color: null = por hora; hasta/desde: solo ese
