@@ -1,0 +1,712 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<title>CIC · Técnicos en vivo</title>
+<!--
+  MAPA DE TÉCNICOS EN VIVO
+  Página independiente (un solo archivo). Muestra en un mapa la última ubicación de cada técnico, con un panel
+  lateral y una alerta cuando un técnico deja de reportar:
+    · En línea      → reportó hace 5 min o menos (pin con borde verde que late).
+    · Sin señal     → de 5 a 10 min sin reportar (pin gris con insignia ámbar).
+    · Sin conexión  → más de 10 min sin reportar (pin gris con insignia roja; arriba del panel con la hora, el último
+                      lugar, la batería y el botón «Ver dónde estaba»).
+    · Sin reportar  → fuera del horario de trabajo, o todavía no ha reportado hoy (no se marca como alerta).
+  Los minutos y el horario se cambian en CONFIG (dentro del <script> de abajo).
+
+  CÓMO CONECTARLO A TUS DATOS
+  · Con Supabase (lo de «2. BASE DE DATOS (SUPABASE)\1. instalar.sql»): llena SUPABASE.url y SUPABASE.clave (la clave
+    PÚBLICA) en el <script>. La página pide correo y contraseña (usuarios de Supabase Auth que estén en usuarios_mapa) y
+    lee la función mapa_tecnicos() cada 30 s. Con url y clave vacías, muestra técnicos de EJEMPLO.
+  · Con otra base o API: reemplaza la función obtenerTecnicos() (está marcada). Debe devolver:
+    {
+      lector: { leido: '2026-12-10T15:04:00Z', intento: '2026-12-10T15:04:00Z', error: null },  // opcional (ver abajo)
+      tecnicos: [
+        { id: 't1', nombre: 'Nombre Apellido', foto: null, lat: 10.40, lon: -75.52,
+          fecha: '2026-12-10T15:02:00Z',   // hora de la última posición (ISO)
+          precision_m: 15, direccion: 'Barrio, Ciudad', bateria: 78, cargando: false }
+      ]
+    }
+  «lector» es el proceso que lee las ubicaciones (en nuestro caso, Google Maps → compartir ubicación). Si no lee hace
+  más de 5 min o trae error, nadie se marca como sin conexión (no se sabe quién está conectado) y el panel queda en gris.
+  Si tu fuente no tiene algo así, no mandes «lector»: se asume que sí está leyendo.
+
+  Librerías: Leaflet 1.9.4 (CDN con verificación de integridad) y fuentes de Google. Fondo del mapa: Esri World Topo Map
+  (sin clave de API). Necesita internet para el mapa; los datos de ejemplo van dentro del archivo.
+-->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500;600;700&family=Fira+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+  integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="anonymous" referrerpolicy="no-referrer">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+  integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+<style>
+  /* ===== Página ===== */
+  *{box-sizing:border-box;}
+  html,body{margin:0;}
+  body{font:14px/1.45 'Fira Sans',system-ui,sans-serif;color:#1B2A33;background:#E9F0F7;min-height:100vh;}
+  /* fondo de color quieto (sin animación ni desenfoque: así no baja la fluidez en equipos con gráficos sencillos) */
+  body::before{content:'';position:fixed;inset:-20%;z-index:-1;pointer-events:none;
+    background:
+      radial-gradient(38% 44% at 16% 22%, rgba(0,168,228,.60), transparent 70%),
+      radial-gradient(36% 40% at 84% 16%, rgba(133,17,99,.32), transparent 70%),
+      radial-gradient(44% 50% at 72% 80%, rgba(0,154,150,.45), transparent 70%),
+      radial-gradient(34% 40% at 24% 86%, rgba(183,195,0,.30), transparent 70%),
+      radial-gradient(50% 55% at 50% 48%, rgba(0,86,148,.22), transparent 75%);}
+  button,select,input{font-family:inherit;}
+  button{cursor:pointer;}
+  :focus-visible{outline:2px solid #005694;outline-offset:2px;}
+  .pagina{display:flex;flex-direction:column;gap:14px;height:100vh;height:100dvh;padding:16px;}
+  .barra{display:flex;align-items:center;gap:10px 14px;flex-wrap:wrap;background:rgba(255,255,255,.9);border:1px solid rgba(255,255,255,.9);
+    border-radius:18px;padding:10px 12px;box-shadow:0 10px 30px rgba(0,64,110,.10);}
+  .barra-tit{display:flex;align-items:center;gap:10px;margin-right:4px;}
+  .barra-tit .ico{width:38px;height:38px;border-radius:12px;display:grid;place-items:center;color:#fff;background:linear-gradient(135deg,#005694,#00A8E4);flex:none;}
+  .barra-tit .ico svg{width:20px;height:20px;}
+  .barra-tit h1{margin:0;font:700 17px/1.1 'Space Grotesk','Fira Sans',sans-serif;color:#0B2338;}
+  .barra-tit small{font-size:12px;color:#4F6475;}
+  .seg{display:inline-flex;padding:3px;border-radius:999px;background:#EEF3F7;}
+  .seg button{border:0;background:none;border-radius:999px;padding:6px 13px;min-height:32px;font:600 12.5px 'Fira Sans',sans-serif;color:#4F6475;}
+  .seg button[aria-pressed="true"]{background:#fff;color:#005694;box-shadow:0 2px 6px rgba(0,64,110,.14);}
+  .seg button:disabled{opacity:.5;cursor:default;}
+  .barra-der{margin-left:auto;display:flex;align-items:center;gap:8px;}
+  .nota{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:#4F6475;max-width:360px;line-height:1.3;}
+  .nota svg{width:15px;height:15px;flex:none;color:#851163;}
+  .mapa-card{flex:1;min-height:420px;display:flex;background:rgba(255,255,255,.78);border:1px solid rgba(255,255,255,.88);
+    border-radius:22px;box-shadow:0 10px 30px rgba(0,64,110,.10);padding:14px;}
+  #mapa{flex:1;border-radius:16px;overflow:hidden;border:1px solid rgba(0,64,110,.10);background:#E8EEF2;}
+  #mapa.leaflet-container{font-family:'Fira Sans',sans-serif;}
+  @media (max-width:640px){.pagina{padding:10px;gap:10px;} .mapa-card{padding:8px;} .barra-der{margin-left:0;}}
+
+  /* ===== Capa de técnicos ===== */
+  .tec-icon{background:none;border:0;}
+  .tec-pin{position:relative;width:40px;height:48px;}
+  .tec-av{position:absolute;left:0;top:0;width:40px;height:40px;border-radius:50%;box-sizing:border-box;
+    border:3px solid var(--borde,var(--tc));background:#00406E;color:#fff;display:flex;align-items:center;justify-content:center;
+    font:700 13px/1 'Fira Sans',system-ui,sans-serif;letter-spacing:.3px;overflow:hidden;
+    box-shadow:0 0 0 2px #fff,0 4px 10px rgba(0,30,60,.35);z-index:1;}
+  .tec-av img{width:100%;height:100%;object-fit:cover;}
+  .tec-punta{position:absolute;left:14px;top:36px;width:0;height:0;border:6px solid transparent;
+    border-top:9px solid var(--borde,var(--tc));}
+  .tec-fresco{--tc:#1F9D55;} .tec-senal{--tc:#E0A100;} .tec-caido{--tc:#C62828;} .tec-quieto,.tec-nodato{--tc:#98A2AD;}
+  /* el anillo que late solo en «En línea», y solo si el equipo no pidió reducir el movimiento */
+  .tec-pin.tec-fresco::before{content:'';position:absolute;left:0;top:0;width:40px;height:40px;border-radius:50%;
+    background:rgba(31,157,85,.45);opacity:0;}
+  @media (prefers-reduced-motion: no-preference){.tec-pin.tec-fresco::before{animation:tecPulso 2.2s ease-out infinite;}}
+  @keyframes tecPulso{0%{transform:scale(1);opacity:.75}100%{transform:scale(2.1);opacity:0}}
+  /* sin señal, sin conexión, sin reportar y sin datos: pin gris; los dos primeros con la insignia de su color */
+  .tec-pin:is(.tec-senal,.tec-caido,.tec-quieto,.tec-nodato){--borde:#98A2AD;}
+  .tec-pin:is(.tec-senal,.tec-caido,.tec-quieto,.tec-nodato) .tec-av,
+  .tec-mini:is(.tec-senal,.tec-caido,.tec-quieto,.tec-nodato){background:#7B8794;}
+  :is(.tec-senal,.tec-caido,.tec-quieto,.tec-nodato) > img{filter:grayscale(1);}
+  .tec-insig{position:absolute;right:-5px;top:-5px;z-index:2;width:19px;height:19px;border-radius:50%;background:var(--tc);
+    box-shadow:0 0 0 2px #fff;display:grid;place-items:center;}
+  .tec-insig svg{display:block;width:11px;height:11px;}
+  .tec-insig .corte{stroke:var(--tc);}
+  .tec-tag{position:absolute;left:46px;top:6px;white-space:nowrap;background:#fff;border-radius:6px;
+    padding:3px 7px;box-shadow:0 2px 8px rgba(0,30,60,.22);font:600 11.5px/1.2 'Fira Sans',system-ui,sans-serif;
+    color:#00406E;pointer-events:none;}
+  .tec-tag span{display:block;font-weight:400;font-size:10.5px;color:#5A6672;}
+  .tec-lejos .tec-tag{display:none;}
+  .tec-panel{width:262px;background:#fff;border-radius:10px;box-shadow:0 6px 22px rgba(0,30,60,.22);
+    font:13px/1.35 'Fira Sans',system-ui,sans-serif;color:#1E2A36;overflow:hidden;}
+  .tec-head{display:flex;align-items:center;gap:8px;padding:9px 10px 9px 12px;background:#00406E;color:#fff;}
+  .tec-head h2{margin:0;font-size:13.5px;font-weight:600;flex:1;display:flex;align-items:center;gap:7px;}
+  .tec-vivo{width:8px;height:8px;border-radius:50%;background:#4ADE80;box-shadow:0 0 0 3px rgba(74,222,128,.25);}
+  /* la fuente no lee: todo el panel en gris (no se sabe quién está conectado) */
+  .tec-panel.sin-lector .tec-head{background:#5A6672;}
+  .tec-panel.sin-lector .tec-vivo{background:#C3CAD2;box-shadow:none;}
+  .tec-nolee{display:flex;gap:8px;align-items:flex-start;margin:0 0 7px;padding:8px 9px;border-radius:7px;background:#EEF1F4;
+    color:#2F3B47;font-size:12px;line-height:1.38;}
+  .tec-nolee[hidden]{display:none;}
+  .tec-nolee svg{flex:none;width:15px;height:15px;margin-top:1px;}
+  .tec-min{background:none;border:0;color:#fff;font-size:16px;line-height:1;cursor:pointer;padding:2px 4px;opacity:.85;}
+  .tec-body{padding:8px 10px 6px;}
+  .tec-panel.cerrado .tec-body{display:none;}
+  .tec-ctrl{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px;font-size:12px;color:#5A6672;}
+  .tec-ctrl label{display:flex;align-items:center;gap:5px;cursor:pointer;}
+  .tec-btn{border:1px solid #CBD5DF;background:#fff;border-radius:6px;padding:3px 8px;font:500 11.5px 'Fira Sans',sans-serif;color:#005694;cursor:pointer;}
+  .tec-btn:hover{background:#E0EBF2;border-color:#005694;}
+  .tec-lista{max-height:236px;overflow:auto;margin:0 -4px;}
+  .tec-item{display:flex;align-items:center;gap:9px;width:100%;border:0;background:none;text-align:left;
+    padding:6px 4px;border-radius:7px;cursor:pointer;font:inherit;color:inherit;}
+  .tec-item:hover{background:#F2F4F6;}
+  .tec-mini{position:relative;flex:none;width:30px;height:30px;border-radius:50%;background:#00406E;color:#fff;
+    display:flex;align-items:center;justify-content:center;font:700 11px 'Fira Sans',sans-serif;overflow:hidden;}
+  .tec-mini img{width:100%;height:100%;object-fit:cover;}
+  .tec-st{position:absolute;right:-1px;bottom:-1px;width:10px;height:10px;border-radius:50%;
+    background:var(--tc);border:2px solid #fff;}
+  .tec-info{flex:1;min-width:0;}
+  .tec-info b{display:block;font-weight:600;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .tec-info span{font-size:11.5px;color:#5A6672;}
+  .tec-bat{flex:none;font:500 11px 'Fira Code',monospace;color:#5A6672;display:flex;align-items:center;gap:3px;}
+  .tec-bat.baja{color:#C62828;}
+  /* bloque de alertas, arriba de la lista: primero «Sin conexión» (rojo), después «Sin señal» (ámbar) */
+  .tec-bloque:empty{display:none;}
+  .tec-alerta{margin:0 -4px 6px;padding:6px 4px 2px;border-radius:8px;background:#F4F6F8;}
+  .tec-alerta-tit{display:flex;align-items:center;gap:6px;padding:0 4px 3px;font:700 10.5px/1.2 'Fira Sans',system-ui,sans-serif;
+    letter-spacing:.08em;text-transform:uppercase;color:#4A5663;}
+  .tec-alerta-tit b{min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:#C62828;color:#fff;letter-spacing:0;
+    font:700 10.5px/18px 'Fira Code',monospace;text-align:center;}
+  .tec-alerta-tit b.ambar{background:#A06C00;}
+  .tec-alerta-tit b + span{margin-left:6px;}
+  .tec-caido-item{display:flex;align-items:flex-start;gap:9px;padding:7px 4px 8px;}
+  .tec-caido-item + .tec-caido-item,.tec-caido-item + .tec-item{border-top:1px solid #E3E8ED;}
+  .tec-caido-item .tec-info span{display:block;}
+  .tec-que{font-weight:600;}
+  .tec-info .tec-que.rojo{color:#B42318;} .tec-info .tec-que.ambar{color:#8A5A00;}
+  .tec-ver{display:inline-flex;align-items:center;gap:5px;margin-top:6px;min-height:28px;padding:3px 10px 3px 8px;border-radius:6px;
+    border:1px solid #CBD5DF;background:#fff;color:#005694;font:600 11.5px 'Fira Sans',system-ui,sans-serif;cursor:pointer;}
+  .tec-ver svg{width:13px;height:13px;}
+  .tec-ver:hover{background:#E0EBF2;border-color:#005694;}
+  .tec-ver:focus-visible,.tec-item:focus-visible{outline:2px solid #00A8E4;outline-offset:1px;}
+  .tec-pie{margin-top:6px;padding-top:6px;border-top:1px solid #E6EAEE;font-size:11px;color:#5A6672;}
+  .tec-pop{font:12.5px/1.45 'Fira Sans',system-ui,sans-serif;min-width:230px;color:#1E2A36;}
+  .tec-pop-cab{display:flex;gap:10px;align-items:center;margin-bottom:8px;}
+  .tec-pop-cab .tec-mini{width:40px;height:40px;font-size:13px;}
+  .tec-pop-cab b{font-size:13.5px;display:block;}
+  .tec-estado{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;color:#5A6672;}
+  .tec-estado i{width:8px;height:8px;border-radius:50%;background:var(--tc);}
+  .tec-datos{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;font-size:12px;margin:0;}
+  .tec-datos dt{color:#5A6672;} .tec-datos dd{margin:0;}
+  .tec-datos .tec-bat{display:inline-flex;vertical-align:-1px;}
+  .tec-nada{font-size:12px;color:#5A6672;}
+  @media (max-width:600px){.tec-panel{width:220px;}}
+
+  /* ===== Sesión (solo con Supabase) ===== */
+  .sesion{display:inline-flex;align-items:center;gap:8px;font-size:12px;color:#4F6475;min-width:0;}
+  .sesion[hidden]{display:none;}
+  .sesion span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:200px;}
+  .sesion button{border:1px solid rgba(0,86,148,.25);background:#fff;border-radius:999px;padding:5px 12px;min-height:30px;
+    font:600 12px 'Fira Sans',sans-serif;color:#005694;}
+  .sesion button:hover{border-color:#005694;}
+  .entrar{width:min(400px,calc(100vw - 32px));border:0;border-radius:20px;padding:26px 24px 22px;color:#1B2A33;
+    box-shadow:0 24px 60px rgba(0,30,60,.28);}
+  .entrar:modal{overscroll-behavior:contain;}
+  .entrar::backdrop{background:rgba(11,35,56,.45);overflow:hidden;overscroll-behavior:contain;}
+  .entrar h1{margin:0 0 4px;font:700 20px/1.2 'Space Grotesk','Fira Sans',sans-serif;color:#0B2338;}
+  .entrar-sub{margin:0 0 14px;font-size:13px;color:#4F6475;}
+  .entrar label{display:block;margin:10px 0 5px;font:600 12.5px 'Fira Sans',sans-serif;color:#2F3B47;}
+  .entrar input{width:100%;min-height:42px;padding:9px 12px;border:1px solid #C9D5E0;border-radius:10px;font-size:15px;color:#1B2A33;background:#fff;}
+  .entrar input:focus-visible{outline:2px solid #00A8E4;outline-offset:1px;border-color:#005694;}
+  .entrar-clave{display:flex;gap:6px;}
+  .entrar-ver{flex:none;border:1px solid #C9D5E0;background:#fff;border-radius:10px;padding:0 12px;font:600 12.5px 'Fira Sans',sans-serif;color:#005694;}
+  .entrar-error{margin:12px 0 0;padding:8px 10px;border-radius:8px;background:#FDECEC;color:#B42318;font-size:12.5px;}
+  .entrar-error[hidden]{display:none;}
+  .entrar-btn{width:100%;margin-top:16px;min-height:44px;border:0;border-radius:12px;background:linear-gradient(135deg,#005694,#00A8E4);
+    color:#fff;font:700 14.5px 'Fira Sans',sans-serif;}
+  .entrar-btn:disabled{opacity:.6;cursor:wait;}
+  .entrar-pie{margin:12px 0 0;font-size:11.5px;color:#4F6475;text-align:center;}
+</style>
+</head>
+<body>
+<div class="pagina">
+  <header class="barra">
+    <div class="barra-tit">
+      <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21s-6.5-5.6-6.5-11a6.5 6.5 0 0 1 13 0c0 5.4-6.5 11-6.5 11z"/><circle cx="12" cy="10" r="2.4"/></svg></span>
+      <div><h1>Técnicos en vivo</h1><small>Última ubicación de cada técnico</small></div>
+    </div>
+    <div class="seg" role="group" aria-label="Zona" id="zonas"></div>
+    <div class="barra-der"><span class="nota" id="nota"></span><div class="sesion" id="sesion" hidden></div></div>
+  </header>
+  <main class="mapa-card"><div id="mapa" role="region" aria-label="Mapa de técnicos"></div></main>
+</div>
+
+<!-- Inicio de sesión (solo cuando la página está conectada a Supabase) -->
+<dialog class="entrar" id="entrar" aria-labelledby="entrar-tit">
+  <form id="entrar-form">
+    <h1 id="entrar-tit">Iniciar sesión</h1>
+    <p class="entrar-sub">Entra con tu usuario para ver la ubicación de los técnicos.</p>
+    <label for="email">Correo</label>
+    <input id="email" name="email" type="email" autocomplete="username" spellcheck="false" enterkeyhint="next" required autofocus>
+    <label for="current-password">Contraseña</label>
+    <div class="entrar-clave">
+      <input id="current-password" name="current-password" type="password" autocomplete="current-password" enterkeyhint="done" required>
+      <button type="button" class="entrar-ver" aria-pressed="false" aria-controls="current-password">Mostrar</button>
+    </div>
+    <p class="entrar-error" role="alert" hidden></p>
+    <button type="submit" class="entrar-btn">Entrar</button>
+    <p class="entrar-pie">¿Olvidaste la contraseña? Pídele al administrador que te la cambie.</p>
+  </form>
+</dialog>
+
+<script>
+(function () {
+  'use strict';
+
+  /* ======================================================================================================
+     CONEXIÓN A SUPABASE: con url y clave vacías, la página muestra técnicos de EJEMPLO
+     ====================================================================================================== */
+  const SUPABASE = {
+    url: 'https://pxhumvchykbjwdsbmsoa.supabase.co',     // dirección del proyecto: https://<tu-proyecto>.supabase.co
+    clave: 'sb_publishable_uHWEMM9fz-1677Lu4NhW9g_XBPOc10K',   // clave PÚBLICA: «publishable» (sb_publishable_…) o la antigua «anon». NUNCA la secreta (esa es del robot).
+  };
+  const DEMO = !SUPABASE.url || !SUPABASE.clave;
+
+  /* ======================================================================================================
+     CONFIGURACIÓN (ajústala a tu proyecto)
+     ====================================================================================================== */
+  const CONFIG = {
+    recargaMs: 30000,            // cada cuánto se vuelve a consultar la ubicación
+    // los dos niveles de la alerta y el horario de trabajo: lunes (1) a sábado (6), 6:00 a. m.–6:00 p. m.
+    // (domingo = 0). Fuera del horario nadie se marca como «Sin señal» ni «Sin conexión».
+    umbrales: { sinSenalMin: 5, sinConexionMin: 10, dias: [1, 2, 3, 4, 5, 6], desde: '06:00', hasta: '18:00' },
+    bateriaBaja: 20,             // con menos de esto y sin cargar, al desconectarse: «posible batería agotada»
+    sinLectorMs: 5 * 60000,      // si la fuente no lee hace más de esto, no se marca a nadie
+    fuente: 'Google Maps (cuenta de rastreo CIC)',       // de dónde salen las posiciones (se muestra al pie del panel)
+    etiquetaEnPin: false,        // true: nombre y tiempo junto a cada pin (se ocultan con el mapa alejado)
+    centroInicial: [7.064, -73.090], zoomInicial: 12,
+    // zonas del selector de arriba (CIC · METROGAS): cada técnico pertenece a la zona con el centro más cercano (una zona puede tener varios)
+    zonas: [
+      { clave: 'flo', nombre: 'Floridablanca', centros: [[7.064, -73.090]] },
+      { clave: 'gua', nombre: 'Guanentá', centros: [[6.555, -73.134], [6.468, -73.260]] },   // San Gil y Socorro
+      { clave: 'oca', nombre: 'Ocaña', centros: [[8.237, -73.356]] },
+    ],
+  };
+  /* ======================================================================================================
+     DATOS: la última posición de cada técnico (ver el formato al inicio del archivo)
+     ====================================================================================================== */
+  async function obtenerTecnicos() {
+    if (DEMO) return datosDeEjemplo();
+    return await rpc('mapa_tecnicos');   // { lector, tecnicos }: función de «1. instalar.sql»
+    // Con una API propia, en vez de lo de arriba:
+    //   const r = await fetch('/api/tecnicos', { cache: 'no-store' });
+    //   if (!r.ok) throw new Error('HTTP ' + r.status);
+    //   return await r.json();
+  }
+
+  // Técnicos FICTICIOS para ver la página sin conexión (solo se usan con SUPABASE vacío):
+  // [nombre, lat, lon, minutos desde su último reporte, batería, cargando, dirección]
+  const EJEMPLO = [
+    ['Técnico Uno', 10.4085, -75.5215, 2, 78, false, 'Pie de la Popa, Cartagena'],
+    ['Técnico Dos', 10.3712, -75.4700, 4, 54, false, 'Ternera, Cartagena'],
+    ['Técnico Tres', 10.3731, -75.4668, 6, 31, true, 'San José de los Campanos, Cartagena'],
+    ['Técnico Cuatro', 10.3335, -75.4128, 17, 64, false, 'Turbaco, Bolívar'],
+    ['Técnico Cinco', 10.4005, -75.4718, 48, 12, false, 'El Pozón, Cartagena'],
+    ['Técnico Seis', 8.7575, -75.8856, 3, 66, false, 'La Castellana, Montería'],
+    ['Técnico Siete', 8.7389, -75.8644, 9, 41, false, 'Mogambo, Montería'],
+    ['Técnico Ocho', 8.8836, -75.7958, 22, 88, true, 'Cereté, Córdoba'],
+  ];
+  function datosDeEjemplo() {
+    const ahora = Date.now(), hace = min => new Date(ahora - min * 60000).toISOString();
+    return {
+      lector: { leido: hace(0.5), intento: hace(0.5), error: null },
+      tecnicos: EJEMPLO.map(([nombre, lat, lon, min, bateria, cargando, direccion], i) => ({
+        id: `demo${i + 1}`, nombre, foto: null, lat, lon, fecha: hace(min),
+        precision_m: 15 + 5 * i, direccion, bateria, cargando,
+      })),
+    };
+  }
+
+  /* ======================================================================================================
+     De aquí para abajo no hace falta cambiar nada
+     ====================================================================================================== */
+
+  /* ===== Sesión de Supabase (correo y contraseña de Supabase Auth; sin librerías) =====
+     La sesión se guarda en este navegador (localStorage) para no pedir la contraseña cada vez; el token dura 1 h y se
+     renueva solo. Si se abren el mapa y Recorridos desde el mismo sitio, comparten la sesión. */
+  class SinSesion extends Error { constructor() { super('Sin sesión'); } }
+  const Sesion = (() => {
+    const LLAVE = 'tecnicos-sesion:' + SUPABASE.url;
+    const discoOk = (() => { try { localStorage.setItem(LLAVE + ':p', '1'); localStorage.removeItem(LLAVE + ':p'); return true; } catch { return false; } })();
+    const leer = () => { try { return JSON.parse(localStorage.getItem(LLAVE)); } catch { return null; } };
+    let s = leer(), renovando = null;
+    // otra pestaña pudo renovar la sesión o cerrarla: se toma la del disco (sin disco, la de memoria)
+    const sincronizar = () => { if (!discoOk) return; const d = leer(); s = d && s && s.vence > d.vence ? s : d; };
+    const guardar = v => { s = v; try { v ? localStorage.setItem(LLAVE, JSON.stringify(v)) : localStorage.removeItem(LLAVE); } catch { /* sin disco: queda en memoria */ } };
+    async function pedirToken(tipo, cuerpo) {
+      const r = await fetch(`${SUPABASE.url}/auth/v1/token?grant_type=${tipo}`, {
+        method: 'POST', cache: 'no-store', headers: { apikey: SUPABASE.clave, 'Content-Type': 'application/json' }, body: JSON.stringify(cuerpo) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw Object.assign(new Error(j.msg || j.error_description || j.message || `HTTP ${r.status}`), { status: r.status, codigo: j.error_code || j.error || '' });
+      guardar({ token: j.access_token, renovar: j.refresh_token, vence: Date.now() + (j.expires_in || 3600) * 1000, correo: j.user?.email || s?.correo || '' });
+    }
+    return {
+      get activa() { sincronizar(); return !!s; },
+      get correo() { return s?.correo || ''; },
+      entrar: (correo, clave) => pedirToken('password', { email: correo, password: clave }),
+      // token vigente; lo renueva si vence en menos de 1 min (o si se pide forzar, tras un 401)
+      async token(forzar = false) {
+        if (!renovando) sincronizar();
+        if (!s) throw new SinSesion();
+        if (forzar || Date.now() > s.vence - 60000) {
+          renovando ||= pedirToken('refresh_token', { refresh_token: s.renovar })
+            .catch(e => { if (e.status >= 400 && e.status < 500 && e.status !== 429) { guardar(null); throw new SinSesion(); } throw e; })
+            .finally(() => { renovando = null; });
+          await renovando;
+        }
+        return s.token;
+      },
+      async salir() {
+        const t = s?.token; guardar(null);
+        if (t) await fetch(`${SUPABASE.url}/auth/v1/logout`, { method: 'POST', headers: { apikey: SUPABASE.clave, Authorization: 'Bearer ' + t } }).catch(() => {});
+      },
+    };
+  })();
+  // Llama una función de la base (POST /rest/v1/rpc/<función>) con el token del usuario. Sin permiso: error con status 403.
+  async function rpc(funcion, args = {}) {
+    for (let intento = 0; ; intento++) {
+      const token = await Sesion.token(intento > 0);
+      const r = await fetch(`${SUPABASE.url}/rest/v1/rpc/${funcion}`, {
+        method: 'POST', cache: 'no-store', body: JSON.stringify(args),
+        headers: { apikey: SUPABASE.clave, Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' } });
+      if (r.status === 401 && !intento) continue;   // token vencido: se renueva y se intenta una vez más
+      if (r.status === 401) throw new SinSesion();
+      const texto = await r.text(), j = texto ? JSON.parse(texto) : null;
+      if (!r.ok) throw Object.assign(new Error(j?.message || `HTTP ${r.status}`), { status: r.status });
+      return j;
+    }
+  }
+
+  /* ===== Ventana de inicio de sesión ===== */
+  const dlg = document.getElementById('entrar'), formEntrar = document.getElementById('entrar-form');
+  const errEntrar = dlg.querySelector('.entrar-error'), btnEntrar = dlg.querySelector('.entrar-btn');
+  function pedirSesion() { if (!DEMO && !dlg.open) { errEntrar.hidden = true; dlg.showModal(); } }
+  dlg.querySelector('.entrar-ver').addEventListener('click', e => {
+    const i = formEntrar.elements['current-password'], ver = i.type === 'password';
+    i.type = ver ? 'text' : 'password';
+    e.currentTarget.setAttribute('aria-pressed', String(ver));
+    e.currentTarget.textContent = ver ? 'Ocultar' : 'Mostrar';
+  });
+  formEntrar.addEventListener('submit', async e => {
+    e.preventDefault();
+    btnEntrar.disabled = true; btnEntrar.textContent = 'Entrando…'; errEntrar.hidden = true;
+    try {
+      await Sesion.entrar(formEntrar.elements.email.value.trim(), formEntrar.elements['current-password'].value);
+      dlg.close(); pintarSesion(); alEntrar();
+    } catch (err) {
+      errEntrar.textContent = err.codigo === 'email_not_confirmed' ? 'La cuenta todavía no está confirmada: pídele al administrador que la confirme.'
+        : err.status === 400 || err.status === 401 ? 'El correo o la contraseña no son correctos.'
+        : err.status === 429 ? 'Demasiados intentos: espera un momento y vuelve a intentarlo.'
+        : 'No se pudo conectar. Revisa el internet y vuelve a intentarlo.';
+      errEntrar.hidden = false;
+    } finally { btnEntrar.disabled = false; btnEntrar.textContent = 'Entrar'; }
+  });
+  // arriba a la derecha: el correo y «Salir», o «Iniciar sesión»
+  const cajaSesion = document.getElementById('sesion');
+  function pintarSesion() {
+    cajaSesion.hidden = DEMO;
+    if (DEMO) return;
+    cajaSesion.innerHTML = Sesion.activa ? `<span title="Sesión iniciada">${esc(Sesion.correo)}</span><button type="button" data-salir>Salir</button>`
+      : '<button type="button" data-entrar>Iniciar sesión</button>';
+  }
+  cajaSesion.addEventListener('click', e => {
+    if (e.target.closest('[data-entrar]')) pedirSesion();
+    else if (e.target.closest('[data-salir]')) Sesion.salir().then(() => location.reload());
+  });
+
+  const cfg = CONFIG.umbrales;
+  const aMin = hhmm => { const [h, m] = String(hhmm || '0:0').split(':').map(Number); return (h || 0) * 60 + (m || 0); };
+
+  // íconos en línea (decorativos: el nombre lo da el texto o el botón)
+  const ICONO_SIN_SENAL = `<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="10" width="3" height="4.5" rx=".8" fill="#fff"/>
+    <rect x="6.5" y="6.5" width="3" height="8" rx=".8" fill="#fff"/><rect x="11.5" y="3" width="3" height="11.5" rx=".8" fill="#fff"/>
+    <path class="corte" d="M2 2l12 12" stroke-width="4.2" stroke-linecap="round"/><path d="M2 2l12 12" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/></svg>`;
+  const ICONO_PIN = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21s-6.5-5.6-6.5-11a6.5 6.5 0 0 1 13 0c0 5.4-6.5 11-6.5 11z"/><circle cx="12" cy="10" r="2.4"/></svg>';
+  const ICONO_INFO = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/></svg>';
+
+  // motivo del fallo: 'sesion' (falta iniciar sesión), el mensaje de la base (p. ej. sin acceso) o '' (red u otro)
+  let datos = null, falloConsulta = false, motivo = '', consultando = false, ultimaConsulta = null;
+  let zona = 'todas', primeraVez = true, visible = true;
+
+  // ---------- utilidades ----------
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const edadMin = t => (Date.now() - t.ts) / 60000;
+  // ¿La fuente de ubicaciones está leyendo? Si no (no lee hace rato, trae error o no se pudo consultar), no se marca a
+  // nadie como sin conexión: no se sabe quién está conectado. Sin «lector» en los datos, se asume que sí lee.
+  const lectorOk = () => {
+    if (!datos || falloConsulta) return false;
+    const l = datos.lector;
+    if (l == null) return true;
+    return !!(l.leido && !l.error && Date.now() - Date.parse(l.intento || l.leido) <= CONFIG.sinLectorMs);
+  };
+  function enHorario(ts = Date.now()) {
+    const d = new Date(ts), m = d.getHours() * 60 + d.getMinutes();
+    return cfg.dias.includes(d.getDay()) && m >= aMin(cfg.desde) && m < aMin(cfg.hasta);
+  }
+  const inicioJornada = () => { const d = new Date(), m = aMin(cfg.desde); d.setHours(Math.floor(m / 60), m % 60, 0, 0); return d.getTime(); };
+  // fresco = en línea · senal = sin señal · caido = sin conexión · quieto = fuera del horario o sin reportar hoy · nodato = la fuente no lee
+  function estado(t) {
+    if (!lectorOk()) return 'nodato';
+    const m = edadMin(t);
+    if (m <= cfg.sinSenalMin) return 'fresco';
+    if (!enHorario() || t.ts < inicioJornada()) return 'quieto';
+    return m <= cfg.sinConexionMin ? 'senal' : 'caido';
+  }
+  const ESTADO_TXT = { fresco: 'En línea', senal: 'Sin señal', caido: 'Sin conexión', quieto: 'Sin reportar', nodato: 'Último dato' };
+  function hace(t) {
+    const m = Math.max(0, Math.round(edadMin(t)));
+    if (m < 1) return 'ahora';
+    if (m < 60) return `hace ${m} min`;
+    return `hace ${Math.floor(m / 60)} h ${m % 60} min`;
+  }
+  const hora = ts => new Date(ts).toLocaleTimeString('es-CO', { hour: 'numeric', minute: '2-digit' });
+  // «3:05 p. m.» si es de hoy; «17/11 3:05 p. m.» si es de otro día
+  function cuando(iso) {
+    const f = new Date(iso), hoy = new Date();
+    const dia = f.toDateString() === hoy.toDateString() ? ''
+      : `${String(f.getDate()).padStart(2, '0')}/${String(f.getMonth() + 1).padStart(2, '0')} `;
+    return dia + hora(f.getTime());
+  }
+  function fraseEstado(t, est = estado(t)) {
+    if (est === 'caido') return `Sin conexión ${hace(t)} · desde ${hora(t.ts)}`;
+    if (est === 'senal') return `Sin señal · ${hace(t)}`;
+    if (est === 'nodato') return `Último dato ${cuando(new Date(t.ts).toISOString())}`;
+    return `${ESTADO_TXT[est]} · ${hace(t)} (${hora(t.ts)})`;
+  }
+  const sinBateria = t => t.bateria != null && t.bateria < CONFIG.bateriaBaja && !t.cargando;
+  const iniciales = n => n.replace(/\(.*?\)/g, '').trim().split(/\s+/).slice(0, 2).map(p => p[0] || '').join('').toUpperCase();
+  const corto = n => n.replace(/\s*\(.*?\)\s*/g, ' ').trim().split(/\s+/).slice(0, 2).join(' ');
+  function distM(a, b) {
+    const R = 6371000, r = Math.PI / 180;
+    const dLat = (b[0] - a[0]) * r, dLon = (b[1] - a[1]) * r;
+    const h = Math.sin(dLat / 2) ** 2 + Math.cos(a[0] * r) * Math.cos(b[0] * r) * Math.sin(dLon / 2) ** 2;
+    return 2 * R * Math.asin(Math.sqrt(h));
+  }
+  const avatar = (t, cls, extra = '') =>
+    `<span class="${cls} tec-${estado(t)}">${t.foto ? `<img src="${esc(t.foto)}" alt="" referrerpolicy="no-referrer">` : esc(iniciales(t.nombre))}${extra}</span>`;
+  function bateria(t) {
+    if (t.bateria == null) return '';
+    const p = Math.max(0, Math.min(100, t.bateria)), baja = p < CONFIG.bateriaBaja && !t.cargando;
+    const col = baja ? '#C62828' : p < 40 ? '#E0A100' : '#1F9D55';
+    return `<span class="tec-bat${baja ? ' baja' : ''}" title="Batería${t.cargando ? ' (cargando)' : ''}">
+      <svg width="18" height="10" viewBox="0 0 18 10" aria-hidden="true"><rect x=".5" y=".5" width="15" height="9" rx="2" fill="none" stroke="#98A2AD"/>
+      <rect x="16" y="3" width="1.6" height="4" rx=".6" fill="#98A2AD"/><rect x="2" y="2" width="${(12 * p / 100).toFixed(1)}" height="6" rx="1" fill="${col}"/></svg>
+      ${p}%${t.cargando ? '⚡' : ''}</span>`;
+  }
+
+  // ---------- zonas ----------
+  const aZona = (p, z) => Math.min(...z.centros.map(c => distM(p, c)));
+  const zonaDe = t => CONFIG.zonas.reduce((a, z) => aZona([t.lat, t.lon], z) < aZona([t.lat, t.lon], a) ? z : a).clave;
+  const conPosicion = () => (datos?.tecnicos || []).filter(t => t.lat != null && t.lon != null);
+  const tecnicosVisibles = () => conPosicion().filter(t => zona === 'todas' || zonaDe(t) === zona);
+  function pintarZonas() {
+    const todos = conPosicion(), n = z => todos.filter(t => zonaDe(t) === z).length;
+    document.getElementById('zonas').innerHTML = [['todas', 'Todas', todos.length], ...CONFIG.zonas.map(z => [z.clave, z.nombre, n(z.clave)])]
+      .map(([clave, nombre, k]) => `<button type="button" data-zona="${clave}" aria-pressed="${zona === clave}"${datos && !k ? ' disabled' : ''}>${esc(nombre)}${datos ? ` (${k})` : ''}</button>`).join('');
+  }
+  document.getElementById('zonas').addEventListener('click', e => {
+    const b = e.target.closest('[data-zona]');
+    if (!b || b.disabled || b.dataset.zona === zona) return;
+    zona = b.dataset.zona;
+    map.closePopup();
+    pintarZonas(); pintar(); irATecnico(null);
+  });
+  document.getElementById('nota').innerHTML = `${ICONO_INFO}${DEMO ? 'Datos de ejemplo (técnicos ficticios) · ' : ''}se actualiza cada ${Math.round(CONFIG.recargaMs / 1000)} s`;
+
+  // ---------- mapa ----------
+  // (la vista se pone con la primera consulta, ya encuadrada en los técnicos: así no se bajan cuadros de una vista que no se usa)
+  const map = L.map('mapa');
+  L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}', {
+    attribution: 'Tiles &copy; Esri &mdash; Esri, HERE, Garmin, Intermap, USGS, NGA, FAO, NOAA, &copy; OpenStreetMap contributors, and the GIS user community',
+    maxZoom: 19,
+  }).addTo(map);
+  const capa = L.layerGroup().addTo(map);
+  const marcas = new Map();
+  // con el mapa alejado los nombres se tapan entre sí: se ocultan
+  const segunZoom = () => map.getContainer().classList.toggle('tec-lejos', map.getZoom() < 12);
+  map.on('zoomend', segunZoom);
+  segunZoom();
+
+  // ---------- panel ----------
+  const Panel = L.Control.extend({
+    options: { position: 'topright' },
+    onAdd() {
+      const div = L.DomUtil.create('div', 'tec-panel' + (window.innerWidth < 600 ? ' cerrado' : ''));
+      div.innerHTML = `<div class="tec-head"><h2><span class="tec-vivo"></span>Técnicos en vivo</h2>
+          <button class="tec-min" type="button" title="Mostrar u ocultar" aria-expanded="${window.innerWidth >= 600}">${window.innerWidth < 600 ? '+' : '–'}</button></div>
+        <div class="tec-body">
+          <div class="tec-ctrl"><label><input type="checkbox" checked> Mostrar en el mapa</label>
+            <button class="tec-btn" type="button">Ver todos</button></div>
+          <div class="tec-nolee" hidden></div><div class="tec-bloque"></div>
+          <div class="tec-lista"></div><div class="tec-pie"></div></div>`;
+      L.DomEvent.disableClickPropagation(div);
+      L.DomEvent.disableScrollPropagation(div);
+      div.querySelector('.tec-min').onclick = e => {
+        const cerrado = div.classList.toggle('cerrado');
+        e.currentTarget.textContent = cerrado ? '+' : '–';
+        e.currentTarget.setAttribute('aria-expanded', String(!cerrado));
+      };
+      div.querySelector('input').onchange = e => {
+        visible = e.target.checked;
+        visible ? capa.addTo(map) : map.removeLayer(capa);
+      };
+      div.querySelector('.tec-btn').onclick = () => irATecnico(null);
+      // un técnico de la lista, o «Ver dónde estaba» de uno sin conexión: ir a su pin
+      div.querySelector('.tec-body').addEventListener('click', e => {
+        if (e.target.closest('[data-entrar]')) { pedirSesion(); return; }
+        const b = e.target.closest('button[data-id]');
+        if (b) irATecnico(b.dataset.id);
+      });
+      return div;
+    },
+  });
+  const panel = new Panel().addTo(map);
+
+  // encuadra a todos los técnicos visibles, dejando libre el lado del panel; sin técnicos, la vista inicial
+  function encuadrar(animar) {
+    const pts = tecnicosVisibles().map(t => [t.lat, t.lon]);
+    if (!pts.length) { if (!map._loaded) map.setView(CONFIG.centroInicial, CONFIG.zoomInicial); return; }
+    const div = panel.getContainer(), der = div.classList.contains('cerrado') ? 60 : div.offsetWidth + 40;
+    map.fitBounds(pts, { paddingTopLeft: [60, 60], paddingBottomRight: [der, 60], maxZoom: 15, animate: animar });
+  }
+  // ir a un técnico: vuela hasta su pin y abre su ficha. Sin id: encuadra a todos los visibles.
+  function irATecnico(id) {
+    const quieto = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (!id) { encuadrar(!quieto); return; }
+    const m = marcas.get(id);
+    if (!m) return;
+    if (!visible) panel.getContainer().querySelector('input').click();
+    // sin animación Leaflet lanza «moveend» en el mismo momento: el aviso va antes del vuelo
+    map.once('moveend', () => m.openPopup());
+    map.flyTo(m.getLatLng(), 15, { duration: .8, animate: !quieto });
+  }
+
+  // ---------- pines y ficha ----------
+  function icono(t) {
+    const est = estado(t);
+    const tag = CONFIG.etiquetaEnPin ? `<div class="tec-tag">${esc(corto(t.nombre))}<span>${hace(t)}</span></div>` : '';
+    const insignia = est === 'senal' || est === 'caido' ? `<span class="tec-insig">${ICONO_SIN_SENAL}</span>` : '';
+    return L.divIcon({
+      className: 'tec-icon',
+      html: `<div class="tec-pin tec-${est}">${avatar(t, 'tec-av')}<span class="tec-punta"></span>${insignia}${tag}</div>`,
+      iconSize: [40, 48], iconAnchor: [20, 48], popupAnchor: [0, -46],
+    });
+  }
+  function popupTecnico(t) {
+    const est = estado(t);
+    return `<div class="tec-pop">
+      <div class="tec-pop-cab">${avatar(t, 'tec-mini')}
+        <div><b>${esc(t.nombre)}</b>
+          <span class="tec-estado tec-${est}"><i></i>${fraseEstado(t, est)}</span></div></div>
+      <dl class="tec-datos">
+        ${t.bateria != null ? `<dt>Batería</dt><dd>${bateria(t)}${est === 'caido' && sinBateria(t) ? ' · posible batería agotada' : ''}</dd>` : ''}
+        ${t.precision_m != null ? `<dt>Precisión</dt><dd>± ${Math.round(t.precision_m)} m</dd>` : ''}
+        ${t.direccion ? `<dt>${est === 'caido' || est === 'senal' ? 'Último lugar' : 'Cerca de'}</dt><dd>${esc(t.direccion)}</dd>` : ''}
+      </dl></div>`;
+  }
+  // un técnico del bloque de alertas: «Sin conexión» (rojo, con todo) o «Sin señal» (ámbar, una línea)
+  function itemAlerta(t) {
+    const est = estado(t), baja = sinBateria(t);
+    if (est === 'senal') return `<button class="tec-item" type="button" data-id="${esc(t.id)}" title="Ir a ${esc(t.nombre)}">
+        ${avatar(t, 'tec-mini', '<i class="tec-st"></i>')}
+        <span class="tec-info"><b>${esc(t.nombre)}</b><span class="tec-que ambar">Sin señal · ${hace(t)}</span></span>${bateria(t)}</button>`;
+    return `<div class="tec-caido-item">
+        ${avatar(t, 'tec-mini', '<i class="tec-st"></i>')}
+        <div class="tec-info"><b>${esc(t.nombre)}</b>
+          <span class="tec-que rojo">Sin conexión ${hace(t)}</span>
+          <span>desde ${hora(t.ts)}${t.direccion ? ` · ${esc(t.direccion)}` : ''}</span>
+          ${baja ? `<span class="tec-que rojo">Batería ${Math.round(t.bateria)} % · posible batería agotada</span>` : ''}
+          <button class="tec-ver" type="button" data-id="${esc(t.id)}">${ICONO_PIN}Ver dónde estaba</button>
+        </div>${baja ? '' : bateria(t)}</div>`;
+  }
+
+  function pintar() {
+    const lista = tecnicosVisibles();
+    const vistos = new Set();
+    lista.forEach(t => {
+      vistos.add(t.id);
+      const est = estado(t), alerta = est === 'senal' || est === 'caido';
+      const titulo = `${t.nombre} · ${fraseEstado(t, est)}`;
+      let m = marcas.get(t.id);
+      if (!m) {
+        m = L.marker([t.lat, t.lon], { icon: icono(t), zIndexOffset: alerta ? 1100 : 1000, riseOnHover: true, keyboard: true, title: titulo });
+        m.bindPopup(layer => popupTecnico(layer._tec), { maxWidth: 320 });
+        m.addTo(capa);
+        marcas.set(t.id, m);
+      } else {
+        m.options.title = titulo;
+        m.setLatLng([t.lat, t.lon]);
+        // el pin se rehace solo si cambia lo que muestra (así no se reinicia el latido cada 30 s)
+        const ic = icono(t), el = m.getElement();
+        if (ic.options.html !== m.options.icon.options.html) m.setIcon(ic);
+        else if (el && el.title !== titulo) el.title = titulo;
+        if (m.options.zIndexOffset !== (alerta ? 1100 : 1000)) m.setZIndexOffset(alerta ? 1100 : 1000);
+      }
+      m._tec = t;
+      if (m.isPopupOpen()) m.getPopup().update();
+    });
+    marcas.forEach((m, id) => { if (!vistos.has(id)) { capa.removeLayer(m); marcas.delete(id); } });
+
+    // panel: arriba el bloque de alertas (el que más lleva primero), abajo los demás
+    const div = panel.getContainer();
+    const ok = lectorOk(), lector = datos?.lector;
+    const de = e => lista.filter(t => estado(t) === e).sort((a, b) => a.ts - b.ts);
+    const caidos = de('caido'), senal = de('senal');
+    const n = caidos.length + senal.length;
+    const cuentas = [[caidos.length, 'Sin conexión', ''], [senal.length, 'Sin señal', ' class="ambar"']].filter(([k]) => k);
+    div.querySelector('.tec-bloque').innerHTML = n ? `<div class="tec-alerta" role="group" aria-label="${cuentas.map(([k, txt]) => `${txt}: ${k}`).join(' · ')}">
+        <div class="tec-alerta-tit">${cuentas.map(([k, txt, cls]) => `<span>${txt}</span><b${cls}>${k}</b>`).join('')}</div>
+        ${[...caidos, ...senal].map(itemAlerta).join('')}</div>` : '';
+    const orden = { fresco: 0, quieto: 1, nodato: 1 };
+    const resto = lista.filter(t => !['caido', 'senal'].includes(estado(t)))
+      .sort((a, b) => orden[estado(a)] - orden[estado(b)] || a.nombre.localeCompare(b.nombre, 'es'));
+    div.querySelector('.tec-lista').innerHTML = resto.map(t => {
+      const est = estado(t);
+      return `<button class="tec-item" type="button" data-id="${esc(t.id)}" title="Ir a ${esc(t.nombre)}">
+        ${avatar(t, 'tec-mini', '<i class="tec-st"></i>')}
+        <span class="tec-info"><b>${esc(t.nombre)}</b><span>${est === 'nodato' ? fraseEstado(t, est) : hace(t)}</span></span>${bateria(t)}
+      </button>`;
+    }).join('') || (n || (!datos && falloConsulta) ? '' : `<div class="tec-nada" style="padding:6px 4px;">${datos ? 'Nadie de esta zona está compartiendo su ubicación.' : 'Consultando…'}</div>`);
+    const enLinea = lista.filter(t => estado(t) === 'fresco').length;
+    div.querySelector('h2').lastChild.textContent = ok ? `Técnicos en vivo · ${enLinea}/${lista.length}` : 'Técnicos en vivo';
+
+    // la fuente no lee: panel en gris, nadie marcado, y por qué
+    div.classList.toggle('sin-lector', !ok);
+    const nolee = div.querySelector('.tec-nolee');
+    nolee.hidden = ok || !datos && !falloConsulta;
+    nolee.innerHTML = ok ? '' : ICONO_INFO + `<span>${falloConsulta ? (motivo === 'sesion'
+        ? 'Inicia sesión para ver la ubicación de los técnicos.<br><button type="button" class="tec-ver" data-entrar>Iniciar sesión</button>'
+        : motivo ? esc(motivo) : 'No se sabe quién está conectado: no se pudo consultar la ubicación de los técnicos.')
+      : !lector?.leido ? 'No se sabe quién está conectado: todavía no hay lecturas de la ubicación.'
+      : `No se sabe quién está conectado: la fuente de ubicaciones no lee desde ${cuando(lector.leido)}${lector.error ? ` (${esc(lector.error)})` : ''}`}</span>`;
+
+    // pie: de dónde salen las posiciones y si se están actualizando
+    const pie = div.querySelector('.tec-pie');
+    const leido = lector?.leido || ultimaConsulta;
+    pie.textContent = !datos && !falloConsulta ? 'Consultando la ubicación de los técnicos…'
+      : !datos ? `${CONFIG.fuente} · sin datos`
+      : !ok ? 'Nadie se marca sin conexión hasta que la fuente vuelva a leer.'
+      : `${CONFIG.fuente} · actualizado ${cuando(leido)}${enHorario() ? '' : ' · fuera del horario de trabajo'}`;
+  }
+
+  // ---------- consulta periódica ----------
+  async function recargar() {
+    if (consultando || document.hidden) return;
+    consultando = true;
+    try {
+      if (!DEMO && !Sesion.activa) throw new SinSesion();
+      const r = await obtenerTecnicos();
+      datos = { lector: r.lector, tecnicos: (r.tecnicos || []).map(t => ({ ...t, ts: Date.parse(t.fecha) })) };
+      ultimaConsulta = new Date().toISOString();
+      falloConsulta = false; motivo = '';
+    } catch (e) {
+      falloConsulta = true;   // con un fallo de red se conserva lo último que se mostró
+      if (e instanceof SinSesion) {
+        // sin sesión (o se venció): no queda nada a la vista; la ventana se abre solo la primera vez
+        if (motivo !== 'sesion') pedirSesion();
+        motivo = 'sesion'; datos = null;
+        capa.clearLayers(); marcas.clear(); map.closePopup();
+      } else {
+        console.error('No se pudo consultar la ubicación de los técnicos', e);
+        motivo = e.status === 403 ? e.message : '';
+        if (e.status === 403) { datos = null; capa.clearLayers(); marcas.clear(); map.closePopup(); }
+      }
+    } finally {
+      consultando = false;
+      if (primeraVez) { encuadrar(false); if (datos) primeraVez = false; }
+      pintarSesion(); pintarZonas(); pintar();
+    }
+  }
+  function alEntrar() { recargar(); }   // después de iniciar sesión
+
+  pintarSesion(); pintarZonas(); pintar();
+  recargar();
+  setInterval(recargar, CONFIG.recargaMs);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) recargar(); });
+})();
+</script>
+</body>
+</html>
