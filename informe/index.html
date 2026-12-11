@@ -1,0 +1,553 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>CIC · Informe de recorrido por día</title>
+<link rel="icon" href="../icon-192.png">
+<!--
+  INFORME DE RECORRIDO POR DÍA Y PLANO DEL RECORRIDO (CIC)
+  - Toma el GPS de los técnicos (función recorridos_dia de Supabase, la misma de «Recorridos»).
+  - Toma la red de cada frente de trabajo del almacenamiento privado de Supabase (bucket «red»: oca1.json, oca2.json,
+    gua1.json, gua2.json). Esa red se sacó de los planos RESEGUIMIENTO 2026 de Metrogas (21/10/2026, V2).
+  - Cuenta un tramo como recorrido cuando su punto medio queda a 25 m o menos del trazo GPS (misma regla de los informes
+    de Metrogas: el tramo cuenta completo).
+  - Los PDF se sacan con «Imprimir → Guardar como PDF» del navegador.
+-->
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+  integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="anonymous" referrerpolicy="no-referrer">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+  integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+<style id="pagina">@page{size:A4 portrait;margin:12mm 11mm 14mm}</style>
+<style>
+  *{box-sizing:border-box}
+  html,body{margin:0}
+  body{font:14px/1.45 system-ui,'Segoe UI',Arial,sans-serif;color:#13263A;background:#E9F0F7}
+  :root{--az:#003C68;--az2:#005694;--ce:#00A8E4;--li:#D5E0EB;--su:#5B6E80;--ok:#1E8E3E;--na:#E8710A}
+  button,input,select{font:inherit}
+  /* ===== Barra de opciones ===== */
+  .ops{position:sticky;top:0;z-index:20;display:flex;flex-wrap:wrap;gap:10px 14px;align-items:flex-end;padding:12px 16px;background:#fff;border-bottom:1px solid var(--li);box-shadow:0 2px 10px rgba(0,40,80,.06)}
+  .ops h1{font-size:17px;margin:0 auto 0 0;align-self:center;color:var(--az);display:flex;gap:10px;align-items:center}
+  .ops h1 img{width:30px;height:30px;border-radius:7px}
+  .ops h1 small{display:block;font:500 12px system-ui;color:var(--su)}
+  .ops label{display:flex;flex-direction:column;gap:3px;font-size:12px;font-weight:600;color:var(--su)}
+  .ops input,.ops select{padding:7px 9px;border:1px solid #B9C8D6;border-radius:8px;background:#fff;color:#13263A;min-height:36px}
+  .ops input[type=text]{width:190px}
+  .btn{border:0;border-radius:9px;padding:9px 15px;font-weight:650;cursor:pointer;min-height:38px;display:inline-flex;gap:7px;align-items:center}
+  .btn.pri{background:var(--az);color:#fff}.btn.pri:hover{background:var(--az2)}
+  .btn.sec{background:#E3EEF8;color:var(--az)}.btn.sec:hover{background:#d3e4f4}
+  .btn:disabled{opacity:.45;cursor:default}
+  .btn:focus-visible,.ops input:focus-visible,.ops select:focus-visible{outline:2px solid var(--ce);outline-offset:2px}
+  .estado{padding:10px 16px;color:var(--su);font-size:13px}
+  .estado.err{color:#B3261E;font-weight:600}
+  .barra{height:4px;background:#d9e4ee;border-radius:3px;overflow:hidden;margin-top:6px;max-width:420px}.barra i{display:block;height:100%;background:var(--ce);width:0;transition:width .2s}
+  .vacio{max-width:640px;margin:40px auto;padding:26px;background:#fff;border-radius:14px;text-align:center;color:var(--su)}
+  .vacio b{display:block;color:#13263A;font-size:16px;margin-bottom:6px}
+  /* ===== Hoja del informe ===== */
+  .hoja{width:210mm;min-height:297mm;margin:18px auto 40px;background:#fff;padding:12mm 11mm 14mm;box-shadow:0 6px 30px rgba(0,40,80,.12);font-size:9.6pt;line-height:1.4}
+  .enc{display:flex;align-items:center;gap:12px;border-bottom:2.5px solid var(--az);padding-bottom:7px;margin-bottom:14px}
+  .enc img{width:52px;height:52px;border-radius:8px}
+  .enc .der{margin-left:auto;text-align:right;font-size:8.4pt;color:var(--su)}
+  .enc .der b{display:block;color:var(--az);font-size:10pt}
+  h2.tit{font-size:19pt;margin:4px 0 2px;color:var(--az);letter-spacing:.2px}
+  .sub{color:var(--su);margin:0 0 12px;font-size:10.5pt}
+  h3{color:var(--az2);font-size:12.5pt;margin:16px 0 6px;break-after:avoid}
+  .nota{color:var(--su);font-size:8.4pt;margin:4px 0}
+  table{width:100%;border-collapse:collapse;font-size:8.6pt;break-inside:auto}
+  th{background:#E6F0FA;color:#0B2338;text-align:left;font-weight:700;padding:5px 6px;border:1px solid #C9D8E6;vertical-align:bottom}
+  td{padding:4px 6px;border:1px solid #DCE5EE;vertical-align:top}
+  td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
+  tr{break-inside:avoid}
+  tr.tot td{font-weight:700;border-top:2px solid var(--az2);background:#F4F8FC}
+  table.ficha th{width:30%;background:#F1F6FB}
+  .kpis{display:grid;grid-template-columns:repeat(3,1fr);border:1px solid #DCE5EE;margin:4px 0}
+  .kpis div{padding:8px 10px;border:1px solid #E7EEF5}
+  .kpis b{display:block;font-size:15.5pt;color:var(--az)}
+  .kpis small{color:var(--su);font-size:8.2pt}
+  .firma{margin-top:30px;width:70mm;border-top:1px solid #333;padding-top:4px}
+  .pie{margin-top:20px;border-top:1px solid var(--li);padding-top:5px;color:var(--su);font-size:7.8pt;display:flex;justify-content:space-between}
+  /* ===== Plano ===== */
+  .plano{width:410mm;height:285mm;margin:18px auto 40px;background:#fff;border:1.2mm solid #13263A;padding:4mm;display:grid;grid-template-columns:1fr 92mm;gap:4mm;box-shadow:0 6px 30px rgba(0,40,80,.12)}
+  .pl-mapa{position:relative;border:.5mm solid #13263A;display:flex;flex-direction:column}
+  .pl-mapa h2{margin:0;text-align:center;font-size:20pt;padding:2mm 0 1.5mm;letter-spacing:.3px}
+  #mapaPlano{flex:1;background:#EEF1F3}
+  .pl-info{position:absolute;left:8mm;top:20mm;z-index:500;background:rgba(255,255,255,.9);padding:2.5mm 3.5mm;border-radius:1.5mm;font-size:8pt;max-width:150mm;line-height:1.45}
+  .pl-info b{color:#C2410C}
+  .pl-norte{position:absolute;right:8mm;top:20mm;z-index:500;width:16mm}
+  .pl-lado{display:flex;flex-direction:column;gap:4mm;font-size:8pt}
+  .pl-caja{border:.4mm solid #13263A;padding:3mm}
+  .pl-caja h4{margin:0 0 2mm;font-size:9pt;text-align:center}
+  .ley div{display:flex;align-items:center;gap:2.5mm;margin:1.4mm 0}
+  .ley i{display:inline-block;width:12mm;height:2.6mm;border-radius:1mm;flex:none}
+  .ley i.l{height:.8mm}
+  .rot{margin-top:auto;border:.4mm solid #13263A}
+  .rot .r1{display:flex;gap:3mm;align-items:center;padding:2.5mm;border-bottom:.3mm solid #13263A}
+  .rot .r1 img{width:14mm;height:14mm;border-radius:2mm}
+  .rot .r2{text-align:center;font-weight:700;font-size:10.5pt;padding:2.5mm;border-bottom:.3mm solid #13263A}
+  .rot table{font-size:7.4pt}.rot td{border:.2mm solid #13263A;padding:1.2mm 1.8mm}
+  .rot td small{display:block;font-size:6.2pt;color:#555}
+  .leaflet-control-scale-line{font-size:9pt;border-color:#13263A;background:rgba(255,255,255,.85)}
+  .oculto{display:none!important}
+  /* ===== Impresión ===== */
+  @media print{
+    body{background:#fff}
+    .ops,.estado,.no-imp{display:none!important}
+    .hoja{margin:0;padding:0;box-shadow:none;width:auto;min-height:0}
+    .plano{margin:0;box-shadow:none}
+    body.imp-informe #plano{display:none!important}
+    body.imp-plano #informe{display:none!important}
+    th,tr.tot td,.kpis b,.pl-info,.enc{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+    *{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  }
+  @media (max-width:900px){.hoja,.plano{transform-origin:top left}}
+</style>
+</head>
+<body>
+<div class="ops" id="ops">
+  <h1><img src="../icon-192.png" alt=""><span>Informe de recorrido<small>GPS de los técnicos frente a la red de cada zona</small></span></h1>
+  <label>Centro operativo<select id="fCentro"><option value="oca">Ocaña</option><option value="gua">Guanentá</option></select></label>
+  <label>Desde<input type="date" id="fDesde"></label>
+  <label>Hasta<input type="date" id="fHasta"></label>
+  <label title="El avance se cuenta desde esta fecha (lo recorrido antes del periodo se descuenta de la proyección)">Contar avance desde<input type="date" id="fInicio"></label>
+  <label>Solicitado por<input type="text" id="fSolicita" value="July Marcela Mancilla Juvinao"></label>
+  <label>Elaboró<input type="text" id="fElabora" placeholder="Nombre y cargo"></label>
+  <button class="btn pri" id="bGenerar" type="button">Generar</button>
+  <button class="btn sec" id="bInforme" type="button" disabled>⬇ Reporte PDF</button>
+  <label>Plano de<select id="fZonaPlano" disabled></select></label>
+  <button class="btn sec" id="bPlano" type="button" disabled>⬇ Plano PDF</button>
+</div>
+<div class="estado" id="estado" role="status" aria-live="polite">Elige el centro y las fechas, y pulsa <b>Generar</b>.</div>
+<div id="informe"></div>
+<div id="plano" class="oculto"></div>
+
+<dialog id="entrar" style="border:0;border-radius:14px;padding:22px;max-width:360px;width:92vw">
+  <form id="entrar-form" style="display:flex;flex-direction:column;gap:8px">
+    <h2 style="margin:0;color:#003C68">Iniciar sesión</h2>
+    <label>Correo<br><input name="email" type="email" autocomplete="username" required style="width:100%;padding:8px"></label>
+    <label>Contraseña<br><input name="clave" type="password" autocomplete="current-password" required style="width:100%;padding:8px"></label>
+    <p class="err" role="alert" hidden style="color:#B3261E;margin:0"></p>
+    <button class="btn pri" type="submit">Entrar</button>
+  </form>
+</dialog>
+
+<script>
+(function () {
+  'use strict';
+  const SUPABASE = { url: 'https://pxhumvchykbjwdsbmsoa.supabase.co', clave: 'sb_publishable_uHWEMM9fz-1677Lu4NhW9g_XBPOc10K' };
+  const CENTROS = {
+    oca: { nombre: 'Ocaña', depto: 'NORTE DE SANTANDER', municipio: 'OCAÑA', zonas: ['oca1', 'oca2'] },
+    gua: { nombre: 'Guanentá', depto: 'SANTANDER', municipio: 'SAN GIL Y SOCORRO', zonas: ['gua1', 'gua2'] },
+  };
+  const RADIO = 25;                 // m: un tramo cuenta si su punto medio queda a 25 m o menos del trazo
+  const HUECO = 15 * 60;            // s: entre dos reportes más separados no se une el trazo
+  const VEL_MAX = 33;               // m/s (≈120 km/h): saltos más rápidos son errores del GPS
+  const PRECISION_MAX = 150;        // m: se ignoran puntos con más error
+  const MARGEN = 300;               // m alrededor de la red para considerar que el técnico estaba en el frente
+  const DESFASE = 5 * 3600;         // Colombia UTC-5
+  const MAX_DIAS = 92;
+  const INICIO_DEFECTO = '2026-12-11';   // primer día con GPS de los técnicos
+  const CONTRATO = 'n.º 102 — Compañía de Ingenieros Constructores';
+  const COL = { pend: '#F07A12', r25: '#2FA44F', antes: '#7FB7E6', per: '#0B3EA8', gps: '#C0127A' };
+
+  /* ===== Sesión (la misma de «Recorridos»: se comparte en este sitio) ===== */
+  class SinSesion extends Error {}
+  const Sesion = (() => {
+    const LLAVE = 'tecnicos-sesion:' + SUPABASE.url;
+    const leer = () => { try { return JSON.parse(localStorage.getItem(LLAVE)); } catch { return null; } };
+    let s = leer(), renovando = null;
+    const guardar = v => { s = v; try { v ? localStorage.setItem(LLAVE, JSON.stringify(v)) : localStorage.removeItem(LLAVE); } catch {} };
+    async function pedir(tipo, cuerpo) {
+      const r = await fetch(`${SUPABASE.url}/auth/v1/token?grant_type=${tipo}`, { method: 'POST', cache: 'no-store',
+        headers: { apikey: SUPABASE.clave, 'Content-Type': 'application/json' }, body: JSON.stringify(cuerpo) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw Object.assign(new Error(j.msg || j.error_description || `HTTP ${r.status}`), { status: r.status });
+      guardar({ token: j.access_token, renovar: j.refresh_token, vence: Date.now() + (j.expires_in || 3600) * 1000, correo: j.user?.email || s?.correo || '' });
+    }
+    return {
+      entrar: (c, k) => pedir('password', { email: c, password: k }),
+      async token(forzar) {
+        const d = leer(); if (d && (!s || d.vence > s.vence)) s = d;
+        if (!s) throw new SinSesion();
+        if (forzar || Date.now() > s.vence - 60000) {
+          renovando ||= pedir('refresh_token', { refresh_token: s.renovar })
+            .catch(e => { if (e.status >= 400 && e.status < 500 && e.status !== 429) { guardar(null); throw new SinSesion(); } throw e; })
+            .finally(() => { renovando = null; });
+          await renovando;
+        }
+        return s.token;
+      },
+    };
+  })();
+  async function pedirApi(ruta, opciones = {}) {
+    for (let i = 0; ; i++) {
+      const token = await Sesion.token(i > 0);
+      const r = await fetch(SUPABASE.url + ruta, { cache: 'no-store', ...opciones,
+        headers: { apikey: SUPABASE.clave, Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' } });
+      if (r.status === 401 && !i) continue;
+      if (r.status === 401) throw new SinSesion();
+      const t = await r.text(); const j = t ? JSON.parse(t) : null;
+      if (!r.ok) throw Object.assign(new Error(j?.message || j?.error || `HTTP ${r.status}`), { status: r.status });
+      return j;
+    }
+  }
+  const rpc = (f, a) => pedirApi('/rest/v1/rpc/' + f, { method: 'POST', body: JSON.stringify(a) });
+  const redCache = {};
+  const cargarRed = clave => (redCache[clave] ||= pedirApi(`/storage/v1/object/authenticated/red/${clave}.json`).then(prepararRed));
+  // para probar sin Supabase: window.CIC_PRUEBA = { red: {clave: json}, dia: dia => ({dia, reportes}) }
+  const fuenteRed = clave => window.CIC_PRUEBA ? Promise.resolve(prepararRed(window.CIC_PRUEBA.red[clave])) : cargarRed(clave);
+  const fuenteDia = dia => window.CIC_PRUEBA ? Promise.resolve(window.CIC_PRUEBA.dia(dia)) : rpc('recorridos_dia', { p_dia: dia });
+
+  const dlg = document.getElementById('entrar'), fEnt = document.getElementById('entrar-form');
+  let alEntrar = null;
+  function pedirSesion(cb) { alEntrar = cb; fEnt.querySelector('.err').hidden = true; dlg.showModal(); }
+  fEnt.addEventListener('submit', async e => {
+    e.preventDefault();
+    const b = fEnt.querySelector('button'); b.disabled = true;
+    try { await Sesion.entrar(fEnt.elements.email.value.trim(), fEnt.elements.clave.value); dlg.close(); alEntrar && alEntrar(); }
+    catch (err) { const p = fEnt.querySelector('.err'); p.textContent = err.status === 400 ? 'El correo o la contraseña no son correctos.' : 'No se pudo entrar: ' + err.message; p.hidden = false; }
+    finally { b.disabled = false; }
+  });
+
+  /* ===== Utilidades ===== */
+  const $ = id => document.getElementById(id);
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const nf = (n, d = 2) => (n ?? 0).toLocaleString('es-CO', { minimumFractionDigits: d, maximumFractionDigits: d });
+  const kmf = (m, d = 2) => nf(m / 1000, d);
+  const hoyCo = () => new Date(Date.now() - DESFASE * 1000).toISOString().slice(0, 10);
+  const pd = d => [+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10)];
+  const sumarDias = (d, n) => { const [a, m, x] = pd(d); return new Date(Date.UTC(a, m, x + n)).toISOString().slice(0, 10); };
+  const SEM = ['dom', 'lun', 'mar', 'mié', 'jue', 'vie', 'sáb'];
+  const fCorta = d => { const [a, m, x] = pd(d); return `${String(x).padStart(2, '0')}/${String(m + 1).padStart(2, '0')}/${a}`; };
+  const fDia = d => { const [a, m, x] = pd(d); return `${SEM[new Date(Date.UTC(a, m, x)).getUTCDay()]} ${fCorta(d)}`; };
+  const ahoraTxt = () => { const t = new Date(Date.now() - DESFASE * 1000).toISOString(); return `${fCorta(t.slice(0, 10))} ${t.slice(11, 16)}`; };
+  const estado = (html, err) => { const e = $('estado'); e.innerHTML = html; e.classList.toggle('err', !!err); };
+
+  /* ===== Red: proyección local en metros y rejilla de puntos medios ===== */
+  function prepararRed(j) {
+    if (!j || !j.tramos) throw new Error('La red no tiene el formato esperado');
+    let la = 0, lo = 0, n = 0;
+    j.tramos.forEach(t => { for (let k = 3; k < t.length; k += 2) { la += t[k]; lo += t[k + 1]; n++; } });
+    const lat0 = la / n, lon0 = lo / n, kx = Math.cos(lat0 * Math.PI / 180) * 111320, ky = 110574;
+    const P = (lat, lon) => [(lon - lon0) * kx, (lat - lat0) * ky];
+    const tramos = j.tramos.map((t, i) => {
+      const pts = []; for (let k = 3; k < t.length; k += 2) pts.push([t[k], t[k + 1]]);
+      const xy = pts.map(p => P(p[0], p[1]));
+      let tot = 0; const seg = [];
+      for (let k = 1; k < xy.length; k++) { const l = Math.hypot(xy[k][0] - xy[k - 1][0], xy[k][1] - xy[k - 1][1]); seg.push(l); tot += l; }
+      let medio = xy[0], acc = 0;
+      for (let k = 0; k < seg.length; k++) { if (acc + seg[k] >= tot / 2) { const f = seg[k] ? (tot / 2 - acc) / seg[k] : 0; medio = [xy[k][0] + (xy[k + 1][0] - xy[k][0]) * f, xy[k][1] + (xy[k + 1][1] - xy[k][1]) * f]; break; } acc += seg[k]; }
+      return { i, d: t[0], hecho25: t[1] === 1, m: t[2], pts, medio };
+    });
+    const C = 60, rej = new Map();
+    tramos.forEach(t => { const k = Math.floor(t.medio[0] / C) + ',' + Math.floor(t.medio[1] / C); (rej.get(k) || rej.set(k, []).get(k)).push(t); });
+    const xs = tramos.map(t => t.medio[0]), ys = tramos.map(t => t.medio[1]);
+    const caja = [Math.min(...xs) - MARGEN, Math.min(...ys) - MARGEN, Math.max(...xs) + MARGEN, Math.max(...ys) + MARGEN];
+    const total = tramos.reduce((s, t) => s + t.m, 0);
+    const pendiente0 = tramos.filter(t => !t.hecho25).reduce((s, t) => s + t.m, 0);
+    return { clave: j.clave, nombre: j.nombre, centro: j.centro, fuente: j.fuente, diam: j.diam, tramos, P, C, rej, caja, total, pendiente0 };
+  }
+  const dentro = (red, p) => p[0] >= red.caja[0] && p[0] <= red.caja[2] && p[1] >= red.caja[1] && p[1] <= red.caja[3];
+  function cercania(red, p) {   // distancia al punto medio de tramo más cercano, o Infinity si pasa de MARGEN
+    if (!dentro(red, p)) return Infinity;
+    const C = red.C, cx = Math.floor(p[0] / C), cy = Math.floor(p[1] / C), n = Math.ceil(MARGEN / C);
+    let d = Infinity;
+    for (let r = 0; r <= n; r++) {
+      for (let x = cx - r; x <= cx + r; x++) for (let y = cy - r; y <= cy + r; y++) {
+        if (Math.max(Math.abs(x - cx), Math.abs(y - cy)) !== r) continue;
+        const l = red.rej.get(x + ',' + y); if (l) for (const t of l) d = Math.min(d, Math.hypot(t.medio[0] - p[0], t.medio[1] - p[1]));
+      }
+      if (d <= r * C) break;
+    }
+    return d <= MARGEN ? d : Infinity;
+  }
+  function distSeg(p, a, b) {
+    const dx = b[0] - a[0], dy = b[1] - a[1], L = dx * dx + dy * dy;
+    let f = L ? ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / L : 0; f = Math.max(0, Math.min(1, f));
+    return Math.hypot(p[0] - a[0] - f * dx, p[1] - a[1] - f * dy);
+  }
+  function cubrir(red, a, b, out) {   // tramos con el punto medio a ≤ RADIO del segmento a-b (en metros locales)
+    const C = red.C;
+    const x0 = Math.floor((Math.min(a[0], b[0]) - RADIO) / C), x1 = Math.floor((Math.max(a[0], b[0]) + RADIO) / C);
+    const y0 = Math.floor((Math.min(a[1], b[1]) - RADIO) / C), y1 = Math.floor((Math.max(a[1], b[1]) + RADIO) / C);
+    for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) {
+      const l = red.rej.get(x + ',' + y); if (!l) continue;
+      for (const t of l) if (!out.has(t.i) && distSeg(t.medio, a, b) <= RADIO) out.add(t.i);
+    }
+  }
+
+  /* ===== GPS de un día → por técnico, por frente ===== */
+  function analizarDia(resp, redes) {
+    const porTec = new Map();
+    (resp.reportes || []).forEach(([id, nombre, ep, lat, lon, prec]) => {
+      if (prec != null && prec > PRECISION_MAX) return;
+      let t = porTec.get(id); if (!t) porTec.set(id, t = { id, nombre: nombre || 'Sin nombre', r: [] });
+      if (nombre) t.nombre = nombre;
+      const u = t.r[t.r.length - 1]; if (!u || ep > u[0]) t.r.push([ep, lat, lon]);
+    });
+    const res = {};   // por frente: { cubiertos:Set, tecs: Map(id → {nombre, seg, m, cub:Set}), trazos: [[[lat,lon]...]] }
+    redes.forEach(red => res[red.clave] = { cubiertos: new Set(), tecs: new Map(), trazos: [] });
+    porTec.forEach(t => {
+      const R = t.r.filter((x, k, r) => {   // quita saltos sueltos de ida y vuelta
+        if (k === 0 || k === r.length - 1) return true;
+        const a = r[k - 1], c = r[k + 1];
+        const d = (p, q) => Math.hypot((q[2] - p[2]) * 111320 * Math.cos(p[1] * Math.PI / 180), (q[1] - p[1]) * 110574);
+        return !(d(a, x) > 1000 && d(x, c) > 1000 && d(a, c) < 300);
+      });
+      // cada reporte se asigna a un solo frente: el que tenga la red más cerca (a menos de MARGEN)
+      const zonaDe = R.map(x => { let mejor = null, dm = Infinity; redes.forEach(red => { const d = cercania(red, red.P(x[1], x[2])); if (d < dm) { dm = d; mejor = red.clave; } }); return mejor; });
+      redes.forEach(red => {
+        const z = res[red.clave]; let tec = null, trazo = null;
+        const sumar = () => (tec ||= z.tecs.get(t.id) || z.tecs.set(t.id, { nombre: t.nombre, seg: 0, m: 0, cub: new Set(), ini: Infinity, fin: 0 }).get(t.id));
+        for (let k = 0; k < R.length; k++) {
+          const p = red.P(R[k][1], R[k][2]); if (zonaDe[k] !== red.clave) { trazo = null; continue; }
+          sumar(); tec.ini = Math.min(tec.ini, R[k][0]); tec.fin = Math.max(tec.fin, R[k][0]);
+          cubrir(red, p, p, tec.cub);
+          if (k > 0) {
+            const q = red.P(R[k - 1][1], R[k - 1][2]), dt = R[k][0] - R[k - 1][0], dm = Math.hypot(p[0] - q[0], p[1] - q[1]);
+            if (zonaDe[k - 1] === red.clave && dt <= HUECO && dm / Math.max(dt, 1) <= VEL_MAX) {
+              tec.seg += dt; tec.m += dm; cubrir(red, q, p, tec.cub);
+              if (!trazo) { trazo = [[R[k - 1][1], R[k - 1][2]]]; z.trazos.push(trazo); }
+              trazo.push([R[k][1], R[k][2]]);
+            } else trazo = null;
+          }
+        }
+      });
+    });
+    Object.values(res).forEach(z => z.tecs.forEach(t => t.cub.forEach(i => z.cubiertos.add(i))));
+    return res;
+  }
+
+  /* ===== Generar ===== */
+  let INF = null;   // último informe calculado
+  async function generar() {
+    const centro = $('fCentro').value, desde = $('fDesde').value, hasta = $('fHasta').value;
+    let inicio = $('fInicio').value || desde;
+    if (!desde || !hasta || desde > hasta) return estado('Revisa las fechas: «Desde» debe ser igual o anterior a «Hasta».', true);
+    if (inicio > desde) inicio = desde;
+    const dias = []; for (let d = inicio; d <= hasta; d = sumarDias(d, 1)) dias.push(d);
+    if (dias.length > MAX_DIAS) return estado(`Son ${dias.length} días: el máximo es ${MAX_DIAS} (el GPS se guarda 90 días). Acorta «Contar avance desde».`, true);
+    ['bGenerar', 'bInforme', 'bPlano', 'fZonaPlano'].forEach(id => $(id).disabled = true);
+    try {
+      estado('Cargando la red de los frentes…');
+      const redes = await Promise.all(CENTROS[centro].zonas.map(fuenteRed));
+      const porDia = new Map(); let hechos = 0;
+      const pintarAvance = () => estado(`Leyendo el GPS de los técnicos: ${hechos} de ${dias.length} días…<div class="barra"><i style="width:${hechos / dias.length * 100}%"></i></div>`);
+      pintarAvance();
+      const cola = dias.slice();
+      await Promise.all([0, 1, 2].map(async () => {
+        while (cola.length) { const d = cola.shift(); porDia.set(d, analizarDia(await fuenteDia(d), redes)); hechos++; pintarAvance(); }
+      }));
+      INF = calcular(centro, redes, dias, porDia, desde, hasta, inicio);
+      pintarInforme(INF);
+      $('fZonaPlano').innerHTML = redes.map(r => `<option value="${r.clave}">${esc(r.nombre)}</option>`).join('');
+      estado(INF.diasCon ? `Listo: ${INF.diasCon} día(s) con recorrido. Revisa el reporte y descárgalo; el plano se arma por zona.`
+        : 'No hay GPS de técnicos dentro de las zonas en ese periodo. Revisa las fechas o el centro.');
+      $('bInforme').disabled = false; $('bPlano').disabled = $('fZonaPlano').disabled = false;
+    } catch (e) {
+      if (e instanceof SinSesion) { estado('Inicia sesión para generar el informe.'); pedirSesion(generar); }
+      else if (e.status === 403 || /permiso|42501/i.test(e.message)) estado('Tu usuario no tiene permiso para ver los recorridos.', true);
+      else if (e.status === 400 || e.status === 404) estado('No se encontró la red de las zonas en el almacenamiento (bucket «red»). Avísale al administrador.', true);
+      else estado('No se pudo generar: ' + esc(e.message), true);
+    } finally { $('bGenerar').disabled = false; }
+  }
+
+  function calcular(centro, redes, dias, porDia, desde, hasta, inicio) {
+    const frentes = redes.map(red => {
+      const previo = new Set(), periodo = new Set();
+      dias.filter(d => d < desde).forEach(d => porDia.get(d)[red.clave].cubiertos.forEach(i => previo.add(i)));
+      const largo = set => [...set].reduce((s, i) => s + red.tramos[i].m, 0);
+      const esPend = i => !red.tramos[i].hecho25;
+      const pendPrev = [...previo].filter(esPend);
+      const proy0 = red.pendiente0 - largo(new Set(pendPrev));
+      const vistos = new Set(previo), filas = [];
+      let pend = proy0;
+      dias.filter(d => d >= desde).forEach(d => {
+        const z = porDia.get(d)[red.clave]; if (!z.tecs.size) return;
+        const nuevo = [...z.cubiertos].filter(i => esPend(i) && !vistos.has(i));
+        const porD = red.diam.map(() => 0); z.cubiertos.forEach(i => porD[red.tramos[i].d] += red.tramos[i].m);
+        const fila = { dia: d, tecs: z.tecs.size, seg: [...z.tecs.values()].reduce((s, t) => s + t.seg, 0), gps: [...z.tecs.values()].reduce((s, t) => s + t.m, 0),
+          proy: pend, red: largo(z.cubiertos), nuevo: largo(new Set(nuevo)), porD };
+        z.cubiertos.forEach(i => { vistos.add(i); periodo.add(i); });
+        pend -= fila.nuevo; fila.pend = pend; filas.push(fila);
+      });
+      const nuevoPer = [...periodo].filter(i => esPend(i) && !previo.has(i));
+      const dPer = red.diam.map(() => 0), dNuevo = red.diam.map(() => 0);
+      periodo.forEach(i => dPer[red.tramos[i].d] += red.tramos[i].m);
+      nuevoPer.forEach(i => dNuevo[red.tramos[i].d] += red.tramos[i].m);
+      const r25 = red.total - red.pendiente0;
+      return { red, previo, periodo, nuevoSet: new Set(nuevoPer), filas, proy0, r25, gpsPrev: largo(new Set(pendPrev)),
+        redPer: largo(periodo), nuevo: largo(new Set(nuevoPer)), pendFin: pend, dPer, dNuevo };
+    });
+    // técnicos (en el periodo)
+    const tecs = new Map();
+    dias.filter(d => d >= desde).forEach(d => redes.forEach(red => {
+      const z = porDia.get(d)[red.clave];
+      z.tecs.forEach((t, id) => {
+        const x = tecs.get(id) || tecs.set(id, { nombre: t.nombre, dias: new Set(), frentes: new Set(), seg: 0, m: 0, cub: new Map() }).get(id);
+        x.dias.add(d); x.frentes.add(red.nombre); x.seg += t.seg; x.m += t.m;
+        const s = x.cub.get(red.clave) || x.cub.set(red.clave, new Set()).get(red.clave); t.cub.forEach(i => s.add(i));
+      });
+    }));
+    const diasCon = new Set(frentes.flatMap(f => f.filas.map(x => x.dia))).size;
+    return { centro, C: CENTROS[centro], redes, dias, porDia, desde, hasta, inicio, frentes, tecs, diasCon,
+      solicita: $('fSolicita').value.trim(), elabora: $('fElabora').value.trim(), generado: ahoraTxt() };
+  }
+
+  /* ===== Reporte (hoja A4) ===== */
+  function pintarInforme(I) {
+    const F = I.frentes, sum = k => F.reduce((s, f) => s + f[k], 0);
+    const filas = F.flatMap(f => f.filas.map(x => ({ ...x, f }))).sort((a, b) => a.dia.localeCompare(b.dia) || a.f.red.nombre.localeCompare(b.f.red.nombre));
+    const seg = filas.reduce((s, x) => s + x.seg, 0), gps = filas.reduce((s, x) => s + x.gps, 0);
+    const diam = I.redes[0].diam;
+    const usados = diam.map((_, k) => F.some(f => f.dPer[k] > 0)); if (!usados.some(Boolean)) usados[0] = true;
+    const per = `${fCorta(I.desde)} al ${fCorta(I.hasta)}`;
+    const tecs = [...I.tecs.values()].sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
+    const fh = s => nf(s / 3600, 1);
+    $('informe').innerHTML = `<article class="hoja">
+      <div class="enc"><img src="../icon-192.png" alt=""><div><b style="color:var(--az);font-size:11pt">Compañía de Ingenieros Constructores — CIC</b><br><span style="color:var(--su);font-size:8.6pt">Contratista de Metrogas de Colombia S.A. E.S.P. · Reseguimiento y patrullaje de redes</span></div>
+        <div class="der"><b>Reporte de recorrido por día</b>${esc(I.C.nombre)} — ${per}</div></div>
+      <h2 class="tit">REPORTE DE RECORRIDO POR DÍA</h2>
+      <p class="sub">Reseguimiento y patrullaje de redes de distribución de gas · centro operativo ${esc(I.C.nombre)} · ${per}</p>
+      <table class="ficha">
+        <tr><th>Centro operativo</th><td>${esc(I.C.nombre)}</td></tr>
+        <tr><th>Periodo</th><td>${per}</td></tr>
+        <tr><th>Contrato</th><td>${CONTRATO}</td></tr>
+        ${I.solicita ? `<tr><th>Solicitado por</th><td>${esc(I.solicita)}</td></tr>` : ''}
+        <tr><th>Frentes de trabajo</th><td>${F.map(f => 'Red secundaria · ' + esc(f.red.nombre)).join('; ')}</td></tr>
+        <tr><th>Técnicos</th><td>${tecs.length ? tecs.map(t => esc(t.nombre)).join(', ') : '—'}</td></tr>
+        ${I.elabora ? `<tr><th>Elaboró</th><td>${esc(I.elabora)}</td></tr>` : ''}
+      </table>
+      <h3>1. Resumen del periodo</h3>
+      <div class="kpis">
+        <div><b>${I.diasCon}</b><small>Días con recorrido registrado</small></div>
+        <div><b>${kmf(sum('proy0'))} km</b><small>Proyección al inicio del periodo (red por recorrer de ${kmf(I.redes.reduce((s, r) => s + r.total, 0))} km)</small></div>
+        <div><b>${kmf(sum('redPer'))} km</b><small>Red recorrida en el periodo, sin repetir tramos</small></div>
+        <div><b>${kmf(sum('nuevo'))} km</b><small>Avance nuevo (red que no se había recorrido antes)</small></div>
+        <div><b>${kmf(gps)} km</b><small>Distancia GPS · ${fh(seg)} h en los frentes</small></div>
+        <div><b>${kmf(sum('pendFin'))} km</b><small>Pendiente al cierre del periodo · ${tecs.length} técnico(s)</small></div>
+      </div>
+      <h3>2. Proyección cartográfica por frente de trabajo</h3>
+      <p class="nota">Kilómetros de red que cada frente tiene por recorrer según el plano de reseguimiento 2026, y cómo quedó al cierre del periodo.</p>
+      <table><thead><tr><th>Frente de trabajo</th><th class="n">Red del frente en cartografía (km)</th><th class="n">Reseguida en 2025 (km)</th><th class="n">Recorrido GPS antes del periodo (km)</th><th class="n">Proyección al inicio del periodo (km)</th><th class="n">Avance nuevo en el periodo (km)</th><th class="n">Pendiente al cierre (km)</th><th class="n">Avance del frente</th></tr></thead><tbody>
+        ${F.map(f => `<tr><td>Red secundaria · ${esc(f.red.nombre)}</td><td class="n">${kmf(f.red.total)}</td><td class="n">${kmf(f.r25)}</td><td class="n">${kmf(f.gpsPrev)}</td><td class="n">${kmf(f.proy0)}</td><td class="n">${kmf(f.nuevo)}</td><td class="n">${kmf(f.pendFin)}</td><td class="n">${nf((1 - f.pendFin / f.red.total) * 100, 1)} %</td></tr>`).join('')}
+        <tr class="tot"><td>Total</td><td class="n">${kmf(I.redes.reduce((s, r) => s + r.total, 0))}</td><td class="n">${kmf(sum('r25'))}</td><td class="n">${kmf(sum('gpsPrev'))}</td><td class="n">${kmf(sum('proy0'))}</td><td class="n">${kmf(sum('nuevo'))}</td><td class="n">${kmf(sum('pendFin'))}</td><td></td></tr>
+      </tbody></table>
+      <h3>3. Recorrido por día</h3>
+      ${filas.length ? `<table><thead><tr><th>Fecha</th><th>Frente de trabajo</th><th class="n">Téc.</th><th class="n">Horas</th><th class="n">Km GPS</th><th class="n">Proyección inicial del día (km)</th><th class="n">Red recorrida en el día (km)</th><th class="n">Avance nuevo (km)</th><th class="n">Pendiente al cierre (km)</th></tr></thead><tbody>
+        ${filas.map(x => `<tr><td>${fDia(x.dia)}</td><td>Red secundaria · ${esc(x.f.red.nombre)}</td><td class="n">${x.tecs}</td><td class="n">${fh(x.seg)}</td><td class="n">${kmf(x.gps)}</td><td class="n">${kmf(x.proy)}</td><td class="n">${kmf(x.red)}</td><td class="n">${kmf(x.nuevo)}</td><td class="n">${kmf(x.pend)}</td></tr>`).join('')}
+        <tr class="tot"><td>Periodo</td><td>${I.diasCon} días</td><td class="n">${tecs.length}</td><td class="n">${fh(seg)}</td><td class="n">${kmf(gps)}</td><td></td><td class="n">${kmf(sum('redPer'))} †</td><td class="n">${kmf(sum('nuevo'))}</td><td></td></tr>
+      </tbody></table>
+      <p class="nota">† Total del periodo sin repetir tramos: la suma de los días puede ser mayor porque un tramo recorrido en dos jornadas cuenta en cada una.</p>` : '<p class="nota">No hay recorridos dentro de los frentes en este periodo.</p>'}
+      <h3>4. Kilómetros de red recorridos por diámetro y día</h3>
+      <p class="nota">Longitud cartográfica de los tramos recorridos cada día, según el diámetro nominal de la tubería.</p>
+      <table><thead><tr><th>Fecha</th><th>Frente de trabajo</th>${diam.map((d, k) => usados[k] ? `<th class="n">${esc(d)}</th>` : '').join('')}<th class="n">Total (km)</th></tr></thead><tbody>
+        ${filas.map(x => `<tr><td>${fCorta(x.dia)}</td><td>Red secundaria · ${esc(x.f.red.nombre)}</td>${x.porD.map((v, k) => usados[k] ? `<td class="n">${v ? kmf(v, 3) : '—'}</td>` : '').join('')}<td class="n">${kmf(x.red, 3)}</td></tr>`).join('')}
+        <tr class="tot"><td>Periodo</td><td>sin repetir tramos</td>${diam.map((_, k) => usados[k] ? `<td class="n">${kmf(F.reduce((s, f) => s + f.dPer[k], 0), 3)}</td>` : '').join('')}<td class="n">${kmf(sum('redPer'), 3)}</td></tr>
+        <tr class="tot"><td></td><td>de ello, avance nuevo</td>${diam.map((_, k) => usados[k] ? `<td class="n">${kmf(F.reduce((s, f) => s + f.dNuevo[k], 0), 3)}</td>` : '').join('')}<td class="n">${kmf(sum('nuevo'), 3)}</td></tr>
+      </tbody></table>
+      <h3>5. Recorrido por técnico</h3>
+      ${tecs.length ? `<table><thead><tr><th>Técnico</th><th>Frentes</th><th class="n">Días</th><th class="n">Horas</th><th class="n">Km GPS</th><th class="n">Red recorrida sin repetir (km)</th></tr></thead><tbody>
+        ${tecs.map(t => `<tr><td>${esc(t.nombre)}</td><td>${[...t.frentes].map(esc).join(', ')}</td><td class="n">${t.dias.size}</td><td class="n">${fh(t.seg)}</td><td class="n">${kmf(t.m)}</td><td class="n">${kmf([...t.cub].reduce((s, [c, set]) => { const r = I.redes.find(r => r.clave === c); return s + [...set].reduce((a, i) => a + r.tramos[i].m, 0); }, 0))}</td></tr>`).join('')}
+      </tbody></table>` : '<p class="nota">Sin técnicos en los frentes en este periodo.</p>'}
+      <h3>Notas de método</h3>
+      <p class="nota"><b>Fuente.</b> Ubicación GPS de los celulares de los técnicos (ubicación compartida de Google, leída cada minuto por el robot de CIC y guardada en la base de CIC). Red de cada frente tomada del plano «${esc(I.redes[0].fuente || 'Reseguimiento 2026')}».</p>
+      <p class="nota"><b>Proyección cartográfica.</b> Longitud de la red del frente según el plano. «Reseguida en 2025» es lo que el plano ya marca como reseguido; la proyección al inicio del periodo descuenta, además, lo recorrido con GPS desde el ${fCorta(I.inicio)} hasta el día anterior al periodo.</p>
+      <p class="nota"><b>Red recorrida.</b> Longitud cartográfica de los tramos cuyo punto medio quedó a ${RADIO} m o menos del trazo GPS del día; un tramo cuenta completo. El trazo une reportes seguidos con menos de ${HUECO / 60} min de diferencia; los puntos con error mayor a ${PRECISION_MAX} m y los saltos imposibles no se cuentan. El «avance nuevo» solo cuenta red pendiente que no se había recorrido antes.</p>
+      <p class="nota"><b>Km GPS y horas.</b> Distancia y tiempo entre reportes seguidos dentro de la zona del frente (red más ${MARGEN} m); incluye desplazamientos y repasos, por eso no coincide con los kilómetros de red. Como el celular reporta aproximadamente cada minuto, el trazo entre dos reportes es una línea recta y puede marcar tramos cercanos que no se caminaron o dejar de marcar algunos recorridos.</p>
+      <div style="display:flex;gap:30mm;margin-top:26px">
+        <div><div class="firma">${esc(I.elabora || ' ')}</div><span class="nota">Elaboró</span></div>
+        <div><div class="firma">&nbsp;</div><span class="nota">Revisó</span></div>
+      </div>
+      <div class="pie"><span>Generado el ${I.generado} · Fuente: GPS de técnicos (CIC) y plano de reseguimiento 2026 · Formato CIC REC-DIA v1.0</span><span>CIC · ${esc(I.C.nombre)}</span></div>
+    </article>`;
+    $('plano').classList.add('oculto'); $('informe').classList.remove('oculto');
+  }
+
+  /* ===== Plano (A3 horizontal) ===== */
+  let mapa = null;
+  function armarPlano(I, clave) {
+    const f = I.frentes.find(x => x.red.clave === clave), red = f.red;
+    const trazos = I.dias.filter(d => d >= I.desde).flatMap(d => I.porDia.get(d)[clave].trazos);
+    const km1 = s => kmf([...s].reduce((a, i) => a + red.tramos[i].m, 0), 1);
+    const pctTxt = v => nf(v / red.total * 100, 0) + ' %';
+    $('plano').innerHTML = `<div class="plano">
+      <div class="pl-mapa"><h2>RECORRIDO ${esc(red.nombre.toUpperCase())} · ${fCorta(I.desde)} AL ${fCorta(I.hasta)}</h2>
+        <div id="mapaPlano"></div>
+        <div class="pl-info"><b>INFORMACIÓN TÉCNICA · ${esc(red.nombre.toUpperCase())}</b><br>
+          Red de reseguimiento del frente: ${kmf(red.total, 1)} km (${red.tramos.length} tramos). Reseguida en 2025 según plano: ${kmf(f.r25, 1)} km.<br>
+          Proyección al inicio del periodo: ${kmf(f.proy0, 1)} km · Red recorrida en el periodo (sin repetir): ${kmf(f.redPer, 1)} km.<br>
+          Avance nuevo en el periodo: ${kmf(f.nuevo, 1)} km · Pendiente al cierre: ${kmf(f.pendFin, 1)} km · Avance del frente: ${pctTxt(red.total - f.pendFin)}.<br>
+          Avance nuevo por diámetro: ${red.diam.map((d, k) => f.dNuevo[k] ? `Ø${esc(d)} ${kmf(f.dNuevo[k], 1)} km` : '').filter(Boolean).join(' · ') || '—'}</div>
+        <svg class="pl-norte" viewBox="0 0 40 52" aria-label="Norte"><text x="20" y="10" text-anchor="middle" font-size="10" font-weight="700">N</text><path d="M20 13 29 47 20 40 11 47z" fill="#13263A"/><path d="M20 13 20 40 11 47z" fill="#fff" stroke="#13263A" stroke-width="1"/></svg>
+      </div>
+      <div class="pl-lado">
+        <div class="pl-caja"><h4>CENTRO OPERATIVO</h4><table><tr><td><b>DEPARTAMENTO:</b></td><td>${esc(I.C.depto)}</td></tr><tr><td><b>MUNICIPIO:</b></td><td>${esc(I.C.municipio)}</td></tr><tr><td><b>FRENTE:</b></td><td>${esc(red.nombre.toUpperCase())}</td></tr><tr><td><b>PERIODO:</b></td><td>${fCorta(I.desde)} al ${fCorta(I.hasta)}</td></tr></table></div>
+        <div class="pl-caja ley"><h4>LEYENDA</h4>
+          <div><i style="background:${COL.per}"></i>Recorrida en el periodo: ${km1(f.periodo)} km</div>
+          <div><i style="background:${COL.antes}"></i>Recorrida con GPS antes del periodo: ${km1(new Set([...f.previo].filter(i => !f.periodo.has(i))))} km</div>
+          <div><i style="background:${COL.r25}"></i>Reseguida en 2025 (plano): ${kmf(f.r25, 1)} km</div>
+          <div><i style="background:${COL.pend}"></i>Pendiente al cierre: ${kmf(f.pendFin, 1)} km</div>
+          <div><i class="l" style="background:${COL.gps}"></i>Trazo GPS de los técnicos</div>
+          <p class="nota" style="margin-top:2mm">Un tramo cuenta como recorrido si su punto medio quedó a ${RADIO} m o menos del trazo GPS.</p></div>
+        <div class="pl-caja" style="font-size:7.4pt"><b>Técnicos en el frente:</b> ${[...I.tecs.values()].filter(t => t.frentes.has(red.nombre)).map(t => esc(t.nombre)).join(', ') || '—'}<br>
+          <b>Red base:</b> ${esc(red.fuente || '')}<br><b>Mapa base:</b> Esri World Light Gray (Esri, HERE, Garmin, © OpenStreetMap)</div>
+        <div class="rot"><div class="r1"><img src="../icon-192.png" alt=""><div><b>COMPAÑÍA DE INGENIEROS CONSTRUCTORES — CIC</b><br><small>Redes de distribución de gas natural · ${esc(I.C.nombre)} · Contrato n.º 102 Metrogas</small></div></div>
+          <div class="r2">RECORRIDO DE RESEGUIMIENTO<br>${esc(red.nombre.toUpperCase())}</div>
+          <table><tr><td><small>FECHA</small>${I.generado.slice(0, 10)}</td><td><small>ESCALA</small><span id="plEscala">—</span></td></tr>
+            <tr><td><small>ELABORÓ</small>${esc(I.elabora || '—')}</td><td><small>SOLICITÓ</small>${esc(I.solicita || '—')}</td></tr>
+            <tr><td><small>TAMAÑO PAPEL</small>A3 · 420 × 297 mm</td><td><small>FORMATO</small>CIC PLANO-REC v1.0</td></tr></table></div>
+      </div></div>`;
+    if (mapa) { mapa.remove(); mapa = null; }
+    if (!window.L) return Promise.resolve();
+    mapa = L.map('mapaPlano', { zoomControl: false, attributionControl: false, zoomSnap: 0.1, preferCanvas: true });
+    const base = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}', { maxZoom: 16 }).addTo(mapa);
+    const lienzo = L.canvas({ padding: 0.5 });
+    const capa = (lista, color, w) => lista.forEach(t => L.polyline(t.pts, { renderer: lienzo, color, weight: w, opacity: 1, interactive: false }).addTo(mapa));
+    const T = red.tramos;
+    capa(T.filter(t => t.hecho25 && !f.periodo.has(t.i) && !f.previo.has(t.i)), COL.r25, 2.6);
+    capa(T.filter(t => !t.hecho25 && !f.periodo.has(t.i) && !f.previo.has(t.i)), COL.pend, 2.6);
+    capa(T.filter(t => f.previo.has(t.i) && !f.periodo.has(t.i)), COL.antes, 3);
+    capa(T.filter(t => f.periodo.has(t.i)), COL.per, 3.4);
+    trazos.forEach(tz => L.polyline(tz, { renderer: lienzo, color: COL.gps, weight: 1.1, opacity: .85, dashArray: '4 3', interactive: false }).addTo(mapa));
+    L.control.scale({ imperial: false, maxWidth: 220, position: 'bottomleft' }).addTo(mapa);
+    const lat = T.flatMap(t => t.pts.map(p => p[0])), lon = T.flatMap(t => t.pts.map(p => p[1]));
+    mapa.fitBounds([[Math.min(...lat), Math.min(...lon)], [Math.max(...lat), Math.max(...lon)]], { padding: [30, 30] });
+    const escala = () => { const c = mapa.getCenter(), mpp = 40075016.686 * Math.cos(c.lat * Math.PI / 180) / Math.pow(2, mapa.getZoom() + 8);
+      $('plEscala').textContent = '1:' + (Math.round(mpp / 0.0002645833 / 500) * 500).toLocaleString('es-CO'); };   // 96 ppp
+    escala();
+    return new Promise(ok => { let listo = false; const fin = () => { if (!listo) { listo = true; ok(); } }; base.once('load', fin); setTimeout(fin, 8000); });
+  }
+
+  /* ===== Imprimir ===== */
+  function imprimir(tipo) {
+    $('pagina').textContent = tipo === 'plano' ? '@page{size:A3 landscape;margin:5mm}' : '@page{size:A4 portrait;margin:12mm 11mm 14mm}';
+    document.body.classList.toggle('imp-plano', tipo === 'plano');
+    document.body.classList.toggle('imp-informe', tipo !== 'plano');
+    const t0 = document.title;
+    const per = `${INF.desde.replaceAll('-', '')}_${INF.hasta.replaceAll('-', '')}`;
+    document.title = tipo === 'plano' ? `plano_recorrido_${$('fZonaPlano').selectedOptions[0].text.replace(/\s+/g, '_')}_${per}` : `recorrido_por_dia_${INF.C.nombre}_${per}`;
+    setTimeout(() => { window.print(); document.title = t0; }, 150);
+  }
+  $('bGenerar').addEventListener('click', generar);
+  $('bInforme').addEventListener('click', () => { $('plano').classList.add('oculto'); $('informe').classList.remove('oculto'); imprimir('informe'); });
+  $('bPlano').addEventListener('click', async () => {
+    if (!INF) return;
+    $('bPlano').disabled = true; estado('Armando el plano (cargando el mapa base)…');
+    $('informe').classList.add('oculto'); $('plano').classList.remove('oculto');
+    try { await armarPlano(INF, $('fZonaPlano').value); estado('Plano listo. En la ventana de impresión elige «Guardar como PDF» (tamaño A3, horizontal). <button class="btn sec no-imp" id="bVolver" type="button">Volver al reporte</button>'); imprimir('plano'); }
+    finally { $('bPlano').disabled = false; }
+  });
+  document.addEventListener('click', e => { if (e.target.id === 'bVolver') { $('plano').classList.add('oculto'); $('informe').classList.remove('oculto'); estado('Reporte listo.'); } });
+
+  // fechas por defecto: últimos 7 días
+  const hoy = hoyCo();
+  $('fHasta').value = hoy; $('fDesde').value = sumarDias(hoy, -6); $('fInicio').value = INICIO_DEFECTO;
+  ['fDesde', 'fHasta', 'fInicio'].forEach(id => { $(id).max = hoy; $(id).min = sumarDias(hoy, -90); });
+  const qs = new URLSearchParams(location.search);
+  if (qs.get('centro') && CENTROS[qs.get('centro')]) $('fCentro').value = qs.get('centro');
+  window.CIC_INFORME = { generar, armarPlano: c => armarPlano(INF, c), get INF() { return INF; } };
+})();
+</script>
+</body>
+</html>
