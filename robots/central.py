@@ -23,7 +23,7 @@ SIN_VENTANA = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 VENTANA_NUEVA = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
 REINTENTO_SEG = 30          # si un robot continuo se cae, se vuelve a abrir a los 30 s
 MAX_ROBOTS = 5
-VERSION = "2026.12.11-4"
+VERSION = "2026.12.11-5"
 ACTUALIZAR_URL = "https://ciconstructores.github.io/robots/"   # aquí se publican las versiones nuevas
 REVISAR_ACTUALIZACION_SEG = 120                                  # cada 2 min mira si hay versión nueva
 REINICIAR_CODIGO = 5                                             # el .bat vuelve a abrir la Central con este código
@@ -156,6 +156,68 @@ def tomar_candado():
     return True
 
 
+# ---------------------------------------------------------------- los robots mueren con la Central
+_JOB = None
+
+
+def trabajo_windows():
+    """Crea un 'Job' de Windows: si la ventana de la Central se cierra, Windows cierra también sus robots."""
+    global _JOB
+    if not ES_WIN or _JOB is not None:
+        return _JOB
+    try:
+        import ctypes
+        from ctypes import wintypes
+        k32 = ctypes.windll.kernel32
+
+        class IO(ctypes.Structure):
+            _fields_ = [(n, ctypes.c_ulonglong) for n in ("a", "b", "c", "d", "e", "f")]
+
+        class BASIC(ctypes.Structure):
+            _fields_ = [("PerProcessUserTimeLimit", ctypes.c_longlong), ("PerJobUserTimeLimit", ctypes.c_longlong),
+                        ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                        ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+                        ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD), ("SchedulingClass", wintypes.DWORD)]
+
+        class EXT(ctypes.Structure):
+            _fields_ = [("Basic", BASIC), ("Io", IO), ("ProcessMemoryLimit", ctypes.c_size_t),
+                        ("JobMemoryLimit", ctypes.c_size_t), ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                        ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+        k32.CreateJobObjectW.restype = wintypes.HANDLE
+        job = k32.CreateJobObjectW(None, None)
+        info = EXT(); info.Basic.LimitFlags = 0x2000          # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        k32.SetInformationJobObject(wintypes.HANDLE(job), 9, ctypes.byref(info), ctypes.sizeof(info))
+        _JOB = job
+    except Exception:
+        _JOB = 0
+    return _JOB
+
+
+def meter_en_trabajo(pid):
+    job = trabajo_windows()
+    if not job:
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+        k32 = ctypes.windll.kernel32
+        k32.OpenProcess.restype = wintypes.HANDLE
+        h = k32.OpenProcess(0x1F0FFF, False, int(pid))
+        if h:
+            k32.AssignProcessToJobObject(wintypes.HANDLE(job), wintypes.HANDLE(h)); k32.CloseHandle(wintypes.HANDLE(h))
+    except Exception:
+        pass
+
+
+def matar_pid(pid):
+    if ES_WIN:
+        subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, creationflags=SIN_VENTANA)
+    else:
+        try: os.kill(int(pid), 15)
+        except OSError: pass
+
+
 # ---------------------------------------------------------------- python para los robots
 def python_exe():
     exe = sys.executable
@@ -222,6 +284,7 @@ CONFIG_INICIAL = {
             "texto_ok": "subido",
             "horario": "siempre",
             "conexiones": ["Google", "Supabase"],
+            "candado": "%LOCALAPPDATA%/RobotTecnicosEnVivo/robot.lock",
         },
         {"id": "libre2", "nombre": "ROBOT 2", "tipo": "libre"},
         {"id": "libre3", "nombre": "ROBOT 3", "tipo": "libre"},
@@ -414,8 +477,9 @@ class Robot:
             if self.pausado or self.central.saliendo:
                 return
             if code == 2:
-                self.alerta = "Ya hay otra ventana de este robot abierta: ciérrala"
-                self.anotar(self.alerta, "falla")
+                self.anotar("Había otro robot abierto: lo cierro y vuelvo a intentar", "info")
+                self.cerrar_huerfano()
+                self.reinicio_en = ahora() + dt.timedelta(seconds=3); return
             else:
                 self.anotar(f"El robot se detuvo (código {code}). Se vuelve a abrir en {REINTENTO_SEG} s", "falla")
             self.reinicio_en = ahora() + dt.timedelta(seconds=REINTENTO_SEG)
@@ -431,14 +495,35 @@ class Robot:
         if self.libre or self.vivo(): return
         if not self.cfg.get("comando"):
             self.anotar("Falta el comando en robots.json", "falla"); return
+        self.cerrar_huerfano()
         try:
             self.proc = self._lanzar(self.cfg["comando"])
+            meter_en_trabajo(self.proc.pid)
         except OSError as e:
             self.anotar(f"No se pudo abrir: {e}", "falla"); self.reinicio_en = ahora() + dt.timedelta(seconds=REINTENTO_SEG); return
         self.desde = self.desde or ahora(); self.reinicio_en = None
         if not self.continuo: self.ejecutando_desde = ahora(); self.ultima = ahora()
         self.anotar("Arrancado" if self.continuo else "Ejecutando ahora", "info")
         threading.Thread(target=self._leer_salida, args=(self.proc,), daemon=True).start()
+
+    def ruta_candado(self):
+        c = self.cfg.get("candado")
+        if not c and self.continuo and "robot_tecnicos.py" in (self.cfg.get("comando") or []):
+            c = "%LOCALAPPDATA%/RobotTecnicosEnVivo/robot.lock"
+        return os.path.expandvars(c) if c else None
+
+    def cerrar_huerfano(self):
+        """Si quedó abierto un robot de antes (de una Central cerrada o del .bat viejo), se cierra para manejarlo desde aquí."""
+        ruta = self.ruta_candado()
+        if not ruta or not os.path.exists(ruta):
+            return
+        try:
+            pid = int(open(ruta).read().strip() or 0)
+        except (OSError, ValueError):
+            return
+        if pid and pid != os.getpid() and pid_vivo(pid) and not (self.proc and self.proc.pid == pid):
+            matar_pid(pid); time.sleep(2)
+            self.anotar("Había un robot abierto por fuera de la Central: lo cerré y lo abro desde aquí", "info")
 
     def detener(self, motivo="Detenido"):
         p = self.proc
