@@ -1186,7 +1186,7 @@
     c.innerHTML = `<div class="rec-kpis" id="recKpis">${htmlKpis(t)}</div><div class="rec-a">
       <div class="rec-card"><div class="rec-mapa" id="recMapa"><div class="rec-reloj" id="recReloj" hidden></div>
         <div class="rec-calles" id="recCalles" role="status" hidden></div>
-        <div class="rec-toggle"><button type="button" data-seguir class="${st.seguir ? 'on' : ''}" aria-pressed="${st.seguir}" title="Al reproducir, el mapa se mueve para no perder al técnico">Seguir al técnico</button><button type="button" data-p class="${st.puntos ? 'on' : ''}" aria-pressed="${st.puntos}" title="Cada punto es una lectura del GPS del celular (cada 1 a 2 min). Pueden caer dentro de las manzanas por el error del GPS (10 a 30 m).">Lecturas GPS (${t.todos.length})</button></div></div></div>
+        <div class="rec-toggle"><button type="button" data-solo class="${st.solo ? 'on' : ''}" aria-pressed="${!!st.solo}" title="Quita el camino de colores y las paradas: deja solo la tubería reseguida ese día (verde) y los puntos reportados (morado)">Solo lo reseguido</button><button type="button" data-seguir class="${st.seguir ? 'on' : ''}" aria-pressed="${st.seguir}" title="Al reproducir, el mapa se mueve para no perder al técnico">Seguir al técnico</button><button type="button" data-p class="${st.puntos ? 'on' : ''}" aria-pressed="${st.puntos}" title="Cada punto es una lectura del GPS del celular (cada 1 a 2 min). Pueden caer dentro de las manzanas por el error del GPS (10 a 30 m).">Lecturas GPS (${t.todos.length})</button></div></div></div>
       <div class="rec-card"><h2>Bitácora del día</h2><p class="rec-sub" id="recSub"></p><div class="rec-bit" id="recBit"></div></div></div>`;
     const el = $('recMapa'), bit = $('recBit'), reloj = $('recReloj'), aviso = $('recCalles');
     [reloj, aviso, el.querySelector('.rec-toggle')].forEach(x => { L.DomEvent.disableClickPropagation(x); L.DomEvent.disableScrollPropagation(x); });
@@ -1196,7 +1196,8 @@
     const fondo = capaRuta(mapa), hecha = capaRuta(mapa), estela = capaRuta(mapa), capaFlechas = new Map();
     const capaPts = puntosReportados(mapa, t); if (st.puntos) capaPts.addTo(mapa);
     // reportes de la app CIC del día (válvulas, anomalías, fugas), con su código
-    REPORTES_DIA.forEach(r => L.circleMarker([r.lat, r.lon], { radius: 7, weight: 2, color: '#fff', fillColor: '#7B2FF7', fillOpacity: 1, pane: 'markerPane' })
+    if (!mapa.getPane('reportesCic')) mapa.createPane('reportesCic').style.zIndex = 660;
+    REPORTES_DIA.forEach(r => L.circleMarker([r.lat, r.lon], { radius: 7, weight: 2, color: '#fff', fillColor: '#7B2FF7', fillOpacity: 1, pane: 'reportesCic' })
       .bindTooltip(`<b>${esc(r.ot)}</b> · ${esc(r.tipo)}${r.hora ? ' · ' + esc(r.hora) : ''}<br>${esc(r.barrio)}`, { direction: 'top', offset: [0, -6] }).addTo(mapa));
     const mk = L.marker([0, 0], { zIndexOffset: 2000, interactive: false, keyboard: false });
     const subtitulo = () => `${t.nombre} · ${t.r.paradas} paradas, ${t.r.enOT} con reporte · clic en una para verla en el mapa y reproducir desde ahí`;
@@ -1248,6 +1249,11 @@
     const limites = L.latLngBounds(t.todos.map(v => [v[1], v[2]]));
     mapa.fitBounds(limites.isValid() ? limites : L.latLngBounds([[t.rep[0][1], t.rep[0][2]]]), { paddingTopLeft: [40, 40], paddingBottomRight: [40, 130], maxZoom: 16 });
     bit.addEventListener('click', e => { const d = e.target.closest('[data-i]'); if (d) irA(+d.dataset.i); });
+    const aplicarSolo = () => ['overlayPane', 'markerPane', 'shadowPane', 'recPuntos'].forEach(n => { const pn = mapa.getPane(n); if (pn) pn.style.display = st.solo ? 'none' : ''; });
+    aplicarSolo();
+    el.querySelector('[data-solo]').addEventListener('click', e => {
+      st.solo = !st.solo; e.currentTarget.classList.toggle('on', st.solo); e.currentTarget.setAttribute('aria-pressed', String(st.solo)); aplicarSolo();
+    });
     el.querySelector('[data-p]').addEventListener('click', e => {
       st.puntos = !st.puntos; e.currentTarget.classList.toggle('on', st.puntos); e.currentTarget.setAttribute('aria-pressed', String(st.puntos));
       st.puntos ? capaPts.addTo(mapa) : capaPts.remove();
