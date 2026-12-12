@@ -869,8 +869,9 @@
       return hecho;
     }
     function resumen() {
-      if (!estadoTxt) return;
+      if (!estadoTxt && !op.alResumen) return;
       const rs = Object.values(redes); if (!rs.length) { estadoTxt.textContent = ''; return; }
+      if (op.alResumen) { op.alResumen(Object.values(redes).reduce((s, R) => s + [...(R.dia || [])].reduce((a, i) => a + R.tr[i].m, 0), 0)); return; }
       if (soloDia) { estadoTxt.innerHTML = rs.map(R => `<b>${R.j.nombre}</b>: ${([...(R.dia || [])].reduce((s, i) => s + R.tr[i].m, 0) / 1000).toFixed(2)} km de tubería recorrida el ${fTxt(op.dia)}`).join(' · '); return; }
       estadoTxt.innerHTML = rs.map(R => { const v = R.tr.filter(t => t.va2026), tot = v.reduce((s, t) => s + t.m, 0), ok = v.filter(t => t.ok).reduce((s, t) => s + t.m, 0);
         return `<b>${R.j.nombre}</b>: ${(ok / 1000).toFixed(1)} de ${(tot / 1000).toFixed(1)} km 2026 (${tot ? Math.round(ok / tot * 100) : 0} %)`; }).join(' · ');
@@ -928,12 +929,13 @@
       Object.entries(ZR).forEach(([c, z]) => { if (b.intersects(L.latLngBounds([z[0], z[1]], [z[2], z[3]]))) cargar(c); });
     }
     const IR = [['Ocaña', [8.2405, -73.3530], 15], ['San Gil', [6.5530, -73.1330], 15], ['Socorro', [6.4680, -73.2600], 15]];
-    const Boton = L.Control.extend({ options: { position: 'bottomleft' }, onAdd() {
+    const Boton = L.Control.extend({ options: { position: op.dia ? 'topleft' : 'bottomleft' }, onAdd() {
       const caja = L.DomUtil.create('div', 'cic-red-caja');
       caja.style.cssText = 'display:flex;flex-wrap:wrap;gap:5px;align-items:center;background:rgba(255,255,255,.95);padding:6px;border-radius:10px;box-shadow:0 1px 6px rgba(0,0,0,.25);font:600 12px system-ui,sans-serif;max-width:min(560px,calc(100vw - 30px))';
       const est = 'font:600 12px system-ui,sans-serif;padding:6px 10px;border-radius:7px;border:1px solid rgba(0,0,0,.2);cursor:pointer;background:#fff;color:#0B2338;min-height:32px';
       const d = L.DomUtil.create('button', 'cic-red-btn', caja);
       d.type = 'button'; d.title = 'Mostrar u ocultar la red 2026 y las poliválvulas'; d.style.cssText = est;
+      if (op.dia) d.style.display = 'none';
       const pintar = () => { d.innerHTML = `<span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:#FFE600;border:1px solid #222;margin-right:5px;vertical-align:-1px"></span>Red 2026: ${visible ? 'sí' : 'no'}`; d.style.background = visible ? '#fff' : '#e8e8e8'; d.setAttribute('aria-pressed', String(visible)); };
       pintar();
       d.addEventListener('click', () => { visible = !visible; try { localStorage.setItem(LLAVE, visible ? '1' : '0'); } catch {} pintar(); revisar(); });
@@ -960,7 +962,7 @@
       estadoTxt = L.DomUtil.create('div', '', caja); estadoTxt.style.cssText = 'flex-basis:100%;font-weight:500;color:#0B2338;padding:0 2px'; resumen();
       L.DomEvent.disableClickPropagation(caja); L.DomEvent.disableScrollPropagation(caja);
       return caja; } });
-    new Boton().addTo(map);
+    if (!op.dia) new Boton().addTo(map);   // en Recorridos no va el recuadro: el resumen sale arriba, junto a los botones
     map.on('moveend zoomend', revisar);
     map.whenReady(revisar);
   }
@@ -972,7 +974,7 @@
       maxZoom: 19,
     }).addTo(map);
     map._lienzo = L.canvas({ padding: 0.4, tolerance: 6 });
-    redMetrogas(map, { dia: st.dia });
+    redMetrogas(map, { dia: st.dia, alResumen: m => { const b = el.querySelector && el.querySelector('.rec-reseg'); if (b) b.textContent = `Reseguido este día: ${(m / 1000).toLocaleString('es-CO', { maximumFractionDigits: 2 })} km`; } });
     return map;
   }
   /* Ruta por calles como lista de trazos ({ ll, st }) en el orden de dibujo. color: null = por hora; hasta/desde: solo ese
@@ -1186,7 +1188,7 @@
     c.innerHTML = `<div class="rec-kpis" id="recKpis">${htmlKpis(t)}</div><div class="rec-a">
       <div class="rec-card"><div class="rec-mapa" id="recMapa"><div class="rec-reloj" id="recReloj" hidden></div>
         <div class="rec-calles" id="recCalles" role="status" hidden></div>
-        <div class="rec-toggle"><button type="button" data-solo class="${st.solo ? 'on' : ''}" aria-pressed="${!!st.solo}" title="Quita el camino de colores y las paradas: deja solo la tubería reseguida ese día (verde) y los puntos reportados (morado)">Solo lo reseguido</button><button type="button" data-seguir class="${st.seguir ? 'on' : ''}" aria-pressed="${st.seguir}" title="Al reproducir, el mapa se mueve para no perder al técnico">Seguir al técnico</button><button type="button" data-p class="${st.puntos ? 'on' : ''}" aria-pressed="${st.puntos}" title="Cada punto es una lectura del GPS del celular (cada 1 a 2 min). Pueden caer dentro de las manzanas por el error del GPS (10 a 30 m).">Lecturas GPS (${t.todos.length})</button></div></div></div>
+        <div class="rec-toggle"><span class="rec-reseg" style="align-self:center;background:#E3F5E9;color:#156B32;font-weight:700;padding:6px 10px;border-radius:999px;font-size:12.5px">Reseguido este día: …</span><button type="button" data-solo class="${st.solo ? 'on' : ''}" aria-pressed="${!!st.solo}" title="Quita el camino de colores y las paradas: deja solo la tubería reseguida ese día (verde) y los puntos reportados (morado)">Solo lo reseguido</button><button type="button" data-seguir class="${st.seguir ? 'on' : ''}" aria-pressed="${st.seguir}" title="Al reproducir, el mapa se mueve para no perder al técnico">Seguir al técnico</button><button type="button" data-p class="${st.puntos ? 'on' : ''}" aria-pressed="${st.puntos}" title="Cada punto es una lectura del GPS del celular (cada 1 a 2 min). Pueden caer dentro de las manzanas por el error del GPS (10 a 30 m).">Lecturas GPS (${t.todos.length})</button></div></div></div>
       <div class="rec-card"><h2>Bitácora del día</h2><p class="rec-sub" id="recSub"></p><div class="rec-bit" id="recBit"></div></div></div>`;
     const el = $('recMapa'), bit = $('recBit'), reloj = $('recReloj'), aviso = $('recCalles');
     [reloj, aviso, el.querySelector('.rec-toggle')].forEach(x => { L.DomEvent.disableClickPropagation(x); L.DomEvent.disableScrollPropagation(x); });
