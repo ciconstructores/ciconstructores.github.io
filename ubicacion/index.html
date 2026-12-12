@@ -32,17 +32,19 @@
   <nav role="tablist" aria-label="Vista">
     <button type="button" role="tab" id="t-vivo" aria-controls="f-vivo" aria-selected="true" data-v="vivo">En vivo</button>
     <button type="button" role="tab" id="t-rec" aria-controls="f-rec" aria-selected="false" data-v="recorridos">Recorridos</button>
+    <button type="button" role="tab" id="t-ctl" aria-controls="f-ctl" aria-selected="false" data-v="control">Control</button>
     <button type="button" role="tab" id="t-inf" aria-controls="f-inf" aria-selected="false" data-v="informes">Informes</button>
   </nav>
 </header>
 <main>
   <iframe id="f-vivo" title="Técnicos en vivo" role="tabpanel" aria-labelledby="t-vivo"></iframe>
   <iframe id="f-rec" title="Recorridos de los técnicos" role="tabpanel" aria-labelledby="t-rec" hidden></iframe>
+  <iframe id="f-ctl" title="Control del día" role="tabpanel" aria-labelledby="t-ctl" hidden></iframe>
   <iframe id="f-inf" title="Informe de recorrido y plano" role="tabpanel" aria-labelledby="t-inf" hidden></iframe>
 </main>
 <script>
   // Las vistas comparten la sesión (mismo sitio): se inicia sesión una vez y sirve para ambas.
-  var vistas = { vivo: ['f-vivo', '../mapa/'], recorridos: ['f-rec', '../recorridos/'], informes: ['f-inf', '../informe/'] };
+  var vistas = { vivo: ['f-vivo', '../mapa/'], recorridos: ['f-rec', '../recorridos/'], control: ['f-ctl', '../control/'], informes: ['f-inf', '../informe/'] };
   function mostrar(v) {
     if (!vistas[v]) v = 'vivo';
     Object.keys(vistas).forEach(function (k) {
