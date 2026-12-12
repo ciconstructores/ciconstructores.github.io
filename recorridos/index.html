@@ -291,9 +291,9 @@
      CONFIGURACIÓN
      ====================================================================================================== */
   const H0 = 0, H1 = 24 * 3600;                         // la línea del tiempo muestra el día completo
-  const RADIO_PARADA = 120, MIN_PARADA = 10 * 60;       // parada = 10 min o más dentro de 120 m
+  const RADIO_PARADA = 40, MIN_PARADA = 10 * 60;        // parada = 10 min o más dentro de 40 m (el reseguimiento es caminar despacio)
   const HUECO = 15 * 60, HUECO_PARADA = 30 * 60;        // sin reportes: en camino > 15 min, quieto > 30 min = «sin señal»
-  const RADIO_OT = 100, PRECISION_MAX = 150;            // orden a menos de 100 m; se ignoran puntos con error > 150 m
+  const RADIO_OT = 100, PRECISION_MAX = 150;            // reporte a menos de 100 m; se ignoran puntos con error > 150 m
   const DESFASE = 5 * 3600;                             // Colombia = UTC-5, sin horario de verano
   const DIAS_GUARDADOS = 90;                            // hasta cuántos días atrás deja elegir el calendario
   const OSRM = 'https://router.project-osrm.org';       // servicio de calles (público, sin clave, 1 consulta por segundo)
@@ -324,7 +324,19 @@
     // Tus puntos de trabajo con coordenadas: [{ ot, tipo, barrio, loc, lat, lon }]. Con ellos cada parada dice si fue
     // en una orden (a menos de 100 m). Sin órdenes, todas las paradas salen como «sin orden».
     if (DEMO) return JSON.parse(document.getElementById('ordenes-ejemplo').textContent);
-    return [];
+    return REPORTES_DIA;   // reportes de la app CIC (poliválvulas, anomalías, fugas) del día, ver cargarReportes()
+  }
+  let REPORTES_DIA = [];
+  const TIPO_REP = { POLI: 'Poliválvula', ANOM: 'Anomalía', FCM: 'Fuga en C.M.', FRED: 'Fuga en red' };
+  async function cargarReportes(dia) {
+    REPORTES_DIA = []; ORDENES = null;
+    if (DEMO) return;
+    try {
+      const r = await rpc('reportes_periodo', { p_desde: dia, p_hasta: dia });
+      REPORTES_DIA = (r.reportes || []).filter(x => TIPO_REP[x.tipo] && x.lat != null && x.lon != null)
+        .map(x => ({ ot: x.codigo || TIPO_REP[x.tipo], tipo: TIPO_REP[x.tipo], barrio: x.direccion || '', loc: x.municipio || '', lat: x.lat, lon: x.lon,
+          hora: x.hora ? new Date(x.hora).toLocaleTimeString('es-CO', { hour: 'numeric', minute: '2-digit', timeZone: 'America/Bogota' }) : '' }));
+    } catch (e) { console.warn('Reportes del día: ' + e.message); }
   }
 
   // Ejemplo: un día ficticio (ayer), con 8 técnicos inventados. En el archivo los reportes van en segundos desde la
@@ -706,7 +718,7 @@
     st.dia = dia; st.cargando = true; st.error = null; st.sinSesion = false; pintar();
     try {
       if (!DEMO && !Sesion.activa) throw new SinSesion();
-      const resp = await obtenerRecorridosDia(dia);
+      const [resp] = await Promise.all([obtenerRecorridosDia(dia), cargarReportes(dia)]);
       if (st.dia !== dia) return;
       if (auto && !(resp.reportes || []).length && (resp.dias || []).length && resp.dias[0] !== dia) return cargarDia(resp.dias[0]);
       st.dias = resp.dias || [];
@@ -1033,8 +1045,8 @@
   const iconoPin = p => L.divIcon({ className: 'rec-pin', html: htmlPin(p, st.sel === p ? ' sel' : ''), iconSize: [26, 26], iconAnchor: [13, 13] });
   function textoParada(p) {
     const tit = p.tipo === 'inicio' ? 'Inicio de jornada' : p.tipo === 'fin' ? 'Último sitio del día' : `Parada ${p.n}`;
-    const que = p.ot ? `OT <b>${esc(p.ot.ot)}</b> · ${esc(p.ot.tipo)}` : p.tipo === 'otra' ? `Sin orden a menos de ${RADIO_OT} m` : '';
-    const donde = p.ot ? `${esc(p.ot.barrio || p.ot.loc)} · a ${p.ot.dist} m de la orden` : p.dir ? `Cerca de ${esc(p.dir)}` : '';
+    const que = p.ot ? `Reportó <b>${esc(p.ot.ot)}</b> · ${esc(p.ot.tipo)}` : p.tipo === 'otra' ? 'Trabajando (sin reporte en este punto)' : '';
+    const donde = p.ot ? `${esc(p.ot.barrio || p.ot.loc)} · a ${p.ot.dist} m del reporte` : p.dir ? `Cerca de ${esc(p.dir)}` : '';
     return { tit, que, donde };
   }
   function paradas(map, t, alClic) {
@@ -1075,7 +1087,7 @@
     d.innerHTML = `<button type="button" class="rec-play" aria-label="Reproducir el día">${SVG.play}</button>
       <div class="rec-vel" role="group" aria-label="Velocidad">${[[60, '1 min/s'], [300, '5 min/s'], [900, '15 min/s']].map(([v, n]) => `<button type="button" data-v="${v}" class="${st.vel === v ? 'on' : ''}" aria-pressed="${st.vel === v}">${n}</button>`).join('')}</div>
       <div class="rec-pista" role="slider" aria-label="Hora del día" aria-valuemin="0" aria-valuemax="24" tabindex="0"><div class="nums">${nums}</div><div class="riel">${segs}</div><div class="grad-h" style="background:${GRAD}"></div><div class="cursor"></div><div class="horas">${horas}</div></div>
-      <div class="ley"><span><i style="--c:#0083BE"></i>En movimiento</span><span><i style="--c:#009A96"></i>Parada en OT</span><span><i style="--c:#F2A900"></i>Otra parada</span><span><i style="--c:#8193A3"></i>Inicio y último sitio</span><span><i style="--c:#B7C1CA"></i>Sin señal</span><span><i style="--c:${GRAD};width:44px"></i>Color de la ruta = hora del día</span>
+      <div class="ley"><span><i style="--c:#0083BE"></i>En movimiento</span><span><i style="--c:#7B2FF7"></i>Reporte de la app (válvula, anomalía, fuga)</span><span><i style="--c:#009A96"></i>Parada con reporte</span><span><i style="--c:#F2A900"></i>Parada sin reporte</span><span><i style="--c:#8193A3"></i>Inicio y último sitio</span><span><i style="--c:#B7C1CA"></i>Sin señal</span><span><i style="--c:${GRAD};width:44px"></i>Color de la ruta = hora del día</span>
         <button type="button" class="rec-completo">Ver el día completo</button></div>`;
     cont.appendChild(d);
     L.DomEvent.disableClickPropagation(d); L.DomEvent.disableScrollPropagation(d);   // arrastrar la pista no mueve el mapa
@@ -1126,7 +1138,7 @@
     const r = t.r;
     return `<div class="rec-kpi" style="--c:#005694"><span><i></i>Recorrido</span><b>${km(r.km)} km</b><small>por las calles</small></div>
       <div class="rec-kpi" style="--c:#0B2338"><span><i></i>Paradas</span><b>${r.paradas}</b><small>de ${MIN_PARADA / 60} min o más</small></div>
-      <div class="rec-kpi" style="--c:#009A96"><span><i></i>En órdenes</span><b>${r.enOT} <small>de ${r.paradas}</small></b><small>a menos de ${RADIO_OT} m de una OT</small></div>
+      <div class="rec-kpi" style="--c:#009A96"><span><i></i>Reportes del día</span><b>${REPORTES_DIA.length}</b><small>${r.enOT} de ${r.paradas} paradas con reporte</small></div>
       <div class="rec-kpi" style="--c:#0083BE"><span><i></i>En movimiento</span><b>${dur(r.mov)}</b><small>${r.mov > 300 ? km(r.km / (r.mov / 3600)) + ' km/h promedio' : 'casi no se movió'}</small></div>
       <div class="rec-kpi" style="--c:#E0A100"><span><i></i>Detenido</span><b>${dur(r.det)}</b><small>en paradas de trabajo</small></div>
       <div class="rec-kpi" style="--c:#851163"><span><i></i>Jornada</span><b>${hm(r.ini)}–${hm(r.fin)}</b><small>${hora(r.ini)} a ${hora(r.fin)}${r.sin ? ` · ${dur(r.sin)} sin señal` : ''}</small></div>`;
@@ -1149,7 +1161,7 @@
     c.innerHTML = `<div class="rec-kpis" id="recKpis">${htmlKpis(t)}</div><div class="rec-a">
       <div class="rec-card"><div class="rec-mapa" id="recMapa"><div class="rec-reloj" id="recReloj" hidden></div>
         <div class="rec-calles" id="recCalles" role="status" hidden></div>
-        <div class="rec-toggle"><button type="button" data-seguir class="${st.seguir ? 'on' : ''}" aria-pressed="${st.seguir}" title="Al reproducir, el mapa se mueve para no perder al técnico">Seguir al técnico</button><button type="button" data-p class="${st.puntos ? 'on' : ''}" aria-pressed="${st.puntos}" title="Los reportes tal como llegaron">Puntos reportados (${t.todos.length})</button></div></div></div>
+        <div class="rec-toggle"><button type="button" data-seguir class="${st.seguir ? 'on' : ''}" aria-pressed="${st.seguir}" title="Al reproducir, el mapa se mueve para no perder al técnico">Seguir al técnico</button><button type="button" data-p class="${st.puntos ? 'on' : ''}" aria-pressed="${st.puntos}" title="Cada punto es una lectura del GPS del celular (cada 1 a 2 min). Pueden caer dentro de las manzanas por el error del GPS (10 a 30 m).">Lecturas GPS (${t.todos.length})</button></div></div></div>
       <div class="rec-card"><h2>Bitácora del día</h2><p class="rec-sub" id="recSub"></p><div class="rec-bit" id="recBit"></div></div></div>`;
     const el = $('recMapa'), bit = $('recBit'), reloj = $('recReloj'), aviso = $('recCalles');
     [reloj, aviso, el.querySelector('.rec-toggle')].forEach(x => { L.DomEvent.disableClickPropagation(x); L.DomEvent.disableScrollPropagation(x); });
@@ -1158,8 +1170,11 @@
     // lo que falta por recorrer (fondo), lo recorrido (hecha) y lo último, más grueso (estela), en ese orden de dibujo
     const fondo = capaRuta(mapa), hecha = capaRuta(mapa), estela = capaRuta(mapa), capaFlechas = new Map();
     const capaPts = puntosReportados(mapa, t); if (st.puntos) capaPts.addTo(mapa);
+    // reportes de la app CIC del día (válvulas, anomalías, fugas), con su código
+    REPORTES_DIA.forEach(r => L.circleMarker([r.lat, r.lon], { radius: 7, weight: 2, color: '#fff', fillColor: '#7B2FF7', fillOpacity: 1, pane: 'markerPane' })
+      .bindTooltip(`<b>${esc(r.ot)}</b> · ${esc(r.tipo)}${r.hora ? ' · ' + esc(r.hora) : ''}<br>${esc(r.barrio)}`, { direction: 'top', offset: [0, -6] }).addTo(mapa));
     const mk = L.marker([0, 0], { zIndexOffset: 2000, interactive: false, keyboard: false });
-    const subtitulo = () => `${t.nombre} · ${t.r.paradas} paradas, ${t.r.enOT} en órdenes · clic en una para verla en el mapa y reproducir desde ahí`;
+    const subtitulo = () => `${t.nombre} · ${t.r.paradas} paradas, ${t.r.enOT} con reporte · clic en una para verla en el mapa y reproducir desde ahí`;
     const irA = i => {
       const x = ev[i]; if (!x) return;
       st.sel = x.p || null;
@@ -1269,16 +1284,16 @@
   function htmlReloj(t, s, e) {
     const pas = t.paradas.filter(p => p.n && p.llegada <= s).length;
     let est = '', det = '';
-    if (e.k === 'mov') { est = `<span class="rec-estado"><i></i>En movimiento · ${Math.round(e.vel)} km/h</span>`; det = e.sig ? `Va hacia ${e.sig.n ? `la parada ${e.sig.n}` : 'su último sitio'}${e.sig.ot ? ` · OT <b>${esc(e.sig.ot.ot)}</b>` : ''}` : ''; }
-    else if (e.k === 'ot') { est = `<span class="rec-estado ot"><i></i>En la parada ${e.p.n} · desde ${hora(e.desde)}</span>`; det = `OT <b>${esc(e.p.ot.ot)}</b> · ${esc(e.p.ot.tipo)}<br>${esc(e.p.ot.barrio || '')} · lleva ${dur(s - e.desde)}`; }
-    else if (e.k === 'otra') { est = `<span class="rec-estado otra"><i></i>Parada ${e.p.n} sin orden · desde ${hora(e.desde)}</span>`; det = `Lleva ${dur(s - e.desde)} · no hay una OT a menos de ${RADIO_OT} m${e.p.dir ? `<br>Cerca de ${esc(e.p.dir)}` : ''}`; }
+    if (e.k === 'mov') { est = `<span class="rec-estado"><i></i>En movimiento · ${Math.round(e.vel)} km/h</span>`; det = e.sig ? `Va hacia ${e.sig.n ? `la parada ${e.sig.n}` : 'su último sitio'}${e.sig.ot ? ` · reporte <b>${esc(e.sig.ot.ot)}</b>` : ''}` : ''; }
+    else if (e.k === 'ot') { est = `<span class="rec-estado ot"><i></i>En la parada ${e.p.n} · desde ${hora(e.desde)}</span>`; det = `Reportó <b>${esc(e.p.ot.ot)}</b> · ${esc(e.p.ot.tipo)}<br>${esc(e.p.ot.barrio || '')} · lleva ${dur(s - e.desde)}`; }
+    else if (e.k === 'otra') { est = `<span class="rec-estado otra"><i></i>Parada ${e.p.n} · desde ${hora(e.desde)}</span>`; det = `Lleva ${dur(s - e.desde)} · sin reporte en este punto${e.p.dir ? `<br>Cerca de ${esc(e.p.dir)}` : ''}`; }
     else if (e.k === 'sin') { est = `<span class="rec-estado sin"><i></i>Sin señal desde ${hora(e.desde)}</span>`; }
     else if (e.k === 'antes') { est = '<span class="rec-estado sin"><i></i>Aún sin reportes</span>'; }
     else { est = `<span class="rec-estado sin"><i></i>${e.p && e.p.tipo === 'inicio' ? 'En el inicio de jornada' : 'En su último sitio'}</span>`; }
     const [a, m, x] = partesDia(st.dia);
     return `<div class="quien"><span class="rec-av" style="--c:#00406E">${esc(t.ini)}</span>${esc(corto(t.nombre))} · ${SEMANA[new Date(Date.UTC(a, m, x)).getUTCDay()]} ${x} ${MESES[m]}</div>
       <div class="t">${hm(s)}<small>${ap(s)}</small></div>${est}${det ? `<div class="det">${det}</div>` : ''}
-      <div class="mini"><div>Recorrido<b>${km(kmHasta(t, s))} km</b></div><div>Paradas<b>${pas} de ${t.r.paradas}</b></div><div>En OT<b>${t.paradas.filter(p => p.ot && p.llegada <= s).length}</b></div></div>`;
+      <div class="mini"><div>Recorrido<b>${km(kmHasta(t, s))} km</b></div><div>Paradas<b>${pas} de ${t.r.paradas}</b></div><div>Con reporte<b>${t.paradas.filter(p => p.ot && p.llegada <= s).length}</b></div></div>`;
   }
 
   /* ===== Excel (.xlsx real, sin librerías): bitácora y puntos del técnico en ese día ===== */
@@ -1351,8 +1366,8 @@
         p && p.ot ? (/^\d{1,15}$/.test(String(p.ot.ot)) ? +p.ot.ot : p.ot.ot) : null, p && p.ot ? p.ot.tipo : null, p && p.ot ? (p.ot.barrio || p.ot.loc) : null,
         p && p.ot ? p.ot.dist : null, p ? p.dir : null, p ? +p.lat.toFixed(6) : null, p ? +p.lon.toFixed(6) : null];
     });
-    const COLS_BIT = [['Técnico', 28], ['Desde', 17, 2], ['Hasta', 17, 2], ['Minutos', 10], ['Qué hizo', 20], ['Km', 8, 3], ['OT', 13], ['Trabajo', 42],
-      ['Barrio', 22], ['Distancia a la OT (m)', 12], ['Dirección aproximada', 42], ['Latitud', 12], ['Longitud', 12]];
+    const COLS_BIT = [['Técnico', 28], ['Desde', 17, 2], ['Hasta', 17, 2], ['Minutos', 10], ['Qué hizo', 20], ['Km', 8, 3], ['Reporte', 13], ['Tipo', 42],
+      ['Barrio', 22], ['Distancia al reporte (m)', 12], ['Dirección aproximada', 42], ['Latitud', 12], ['Longitud', 12]];
     const pts = t.todos.map(v => [nombre, serial(v[0]), v[1], v[2], v[3] != null ? Math.round(v[3]) : null, v[4], v[5] ? 'Sí' : 'No', v[6]]);
     const COLS_PTS = [['Técnico', 28], ['Fecha y hora', 17, 2], ['Latitud', 12], ['Longitud', 12], ['Precisión (m)', 12], ['Batería (%)', 11], ['Cargando', 10], ['Dirección', 46]];
     const estilos = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="${ns}">`
