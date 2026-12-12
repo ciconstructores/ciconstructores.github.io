@@ -1,0 +1,358 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>CIC · Control del día</title>
+<link rel="icon" href="../icon-192.png">
+<!--
+  CONTROL DEL DÍA: cruza el GPS de los técnicos (robot → Supabase) con los reportes de la app CIC (hojas REGISTRO,
+  copiadas a Supabase cada 10 min por el proyecto de Apps Script «CIC Copia reportes a la app de ubicacion») y con la red de
+  cada zona (bucket privado «red»). Semáforo por día y zona, avisos en palabras sencillas y tabla de los últimos 14 días.
+-->
+<style>
+  *{box-sizing:border-box}
+  html,body{margin:0}
+  body{font:14px/1.45 system-ui,'Segoe UI',Arial,sans-serif;color:#13263A;background:#E9F0F7}
+  button,input{font:inherit}
+  .bar{position:sticky;top:0;z-index:5;display:flex;flex-wrap:wrap;gap:10px 14px;align-items:center;padding:12px 16px;background:#fff;border-bottom:1px solid #D5E0EB;box-shadow:0 2px 10px rgba(0,40,80,.06)}
+  .bar h1{margin:0 auto 0 0;font-size:18px;color:#003C68;display:flex;align-items:center;gap:10px}
+  .bar h1 img{width:30px;height:30px;border-radius:7px}
+  .bar h1 small{display:block;font:500 12px system-ui;color:#5B6E80}
+  .seg{display:inline-flex;background:#E3EEF8;border-radius:999px;padding:3px}
+  .seg button{border:0;background:none;padding:7px 14px;border-radius:999px;font-weight:650;color:#003C68;cursor:pointer;min-height:34px}
+  .seg button[aria-pressed="true"]{background:#003C68;color:#fff}
+  input[type=date]{padding:7px 9px;border:1px solid #B9C8D6;border-radius:8px;min-height:36px}
+  .btn{border:0;border-radius:9px;padding:8px 14px;font-weight:650;cursor:pointer;background:#E3EEF8;color:#003C68;min-height:36px}
+  .btn:focus-visible,.seg button:focus-visible{outline:2px solid #00A8E4;outline-offset:2px}
+  main{max-width:1180px;margin:0 auto;padding:16px}
+  .resumen{display:flex;align-items:center;gap:14px;background:#fff;border-radius:14px;padding:16px 18px;margin-bottom:14px;box-shadow:0 2px 12px rgba(0,40,80,.06)}
+  .resumen .gran{font-size:34px;line-height:1}
+  .resumen b{display:block;font-size:17px}
+  .resumen span{color:#5B6E80}
+  .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin-bottom:14px}
+  .card{background:#fff;border-radius:14px;padding:14px 16px;box-shadow:0 2px 12px rgba(0,40,80,.06);border-top:5px solid #B7C1CA}
+  .card.ok{border-top-color:#1E9E46}.card.med{border-top-color:#F2A900}.card.mal{border-top-color:#D93025}
+  .card h3{margin:0 0 6px;font-size:13px;color:#5B6E80;text-transform:uppercase;letter-spacing:.3px;display:flex;gap:6px;align-items:center}
+  .card .v{font-size:24px;font-weight:750;color:#0B2338}
+  .card .d{color:#5B6E80;font-size:12.5px;margin-top:2px}
+  .panel{background:#fff;border-radius:14px;padding:14px 16px;margin-bottom:14px;box-shadow:0 2px 12px rgba(0,40,80,.06)}
+  .panel h2{margin:0 0 10px;font-size:16px;color:#003C68}
+  .aviso{display:flex;gap:10px;padding:8px 0;border-top:1px solid #EEF3F8}
+  .aviso:first-of-type{border-top:0}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th{text-align:left;background:#F1F6FB;padding:7px 8px;font-weight:700;color:#0B2338;border-bottom:1px solid #D5E0EB}
+  td{padding:7px 8px;border-bottom:1px solid #EEF3F8}
+  td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
+  tr.hoy td{background:#F4FAFF}
+  .chip{display:inline-block;padding:1px 8px;border-radius:999px;font-size:12px;font-weight:650}
+  .chip.ok{background:#E3F5E9;color:#156B32}.chip.med{background:#FFF4D6;color:#8A5A00}.chip.mal{background:#FDE7E5;color:#A3261C}.chip.gris{background:#EEF1F4;color:#5B6E80}
+  .barra{height:10px;background:#EEF1F4;border-radius:5px;overflow:hidden;margin:6px 0 2px}.barra i{display:block;height:100%;background:#1E9E46}
+  .estado{padding:10px 16px;color:#5B6E80}.estado.err{color:#B3261E;font-weight:600}
+  .pie{color:#5B6E80;font-size:12px;margin-top:8px}
+  @media (max-width:640px){.bar h1 small{display:none}main{padding:10px}.tabla{overflow-x:auto}}
+</style>
+</head>
+<body>
+<div class="bar">
+  <h1><img src="../icon-192.png" alt=""><span>Control del día<small>GPS de los técnicos vs. reportes de la app CIC</small></span></h1>
+  <div class="seg" role="group" aria-label="Zona" id="centros"></div>
+  <input type="date" id="dia" aria-label="Día">
+  <button class="btn" id="actualizar" type="button">Actualizar</button>
+</div>
+<div class="estado" id="estado" role="status" aria-live="polite">Cargando…</div>
+<main id="main" hidden></main>
+
+<dialog id="entrar" style="border:0;border-radius:14px;padding:22px;max-width:360px;width:92vw">
+  <form id="entrar-form" style="display:flex;flex-direction:column;gap:8px">
+    <h2 style="margin:0;color:#003C68">Iniciar sesión</h2>
+    <label>Correo<br><input name="email" type="email" autocomplete="username" required style="width:100%;padding:8px"></label>
+    <label>Contraseña<br><input name="clave" type="password" autocomplete="current-password" required style="width:100%;padding:8px"></label>
+    <p class="err" role="alert" hidden style="color:#B3261E;margin:0"></p>
+    <button class="btn" type="submit" style="background:#003C68;color:#fff">Entrar</button>
+  </form>
+</dialog>
+
+<script>
+(function () {
+  'use strict';
+  const SUPABASE = { url: 'https://pxhumvchykbjwdsbmsoa.supabase.co', clave: 'sb_publishable_uHWEMM9fz-1677Lu4NhW9g_XBPOc10K' };
+  const CENTROS = {
+    oca: { nombre: 'Ocaña', mun: 'OCAÑA', zonas: ['oca1', 'oca2'], centros: [[8.237, -73.356]] },
+    gua: { nombre: 'Guanentá', mun: 'GUANENTA', zonas: ['gua1', 'gua2'], centros: [[6.555, -73.134], [6.468, -73.260]] },
+    flo: { nombre: 'Floridablanca', mun: 'FLORIDABLANCA', zonas: [], centros: [[7.064, -73.090]] },
+  };
+  const DIAS = 14, RADIO = 25, HUECO = 900, PIE = 2.2, PREC = 150, MARGEN = 300;
+  const CERCA_REP = 100, VENTANA_REP = 15 * 60;    // un reporte "tiene GPS" si hay una lectura a ≤ 100 m y ± 15 min
+  const DESFASE = 5 * 3600, INICIO_2026 = '2026-12-11';
+  const TIPO = { POLI: 'Poliválvula', ANOM: 'Anomalía', FCM: 'Fuga en C.M.', FRED: 'Fuga en red' };
+
+  /* ===== Sesión (compartida con las otras pestañas de la app) ===== */
+  class SinSesion extends Error {}
+  const Sesion = (() => {
+    const LLAVE = 'tecnicos-sesion:' + SUPABASE.url;
+    const leer = () => { try { return JSON.parse(localStorage.getItem(LLAVE)); } catch { return null; } };
+    let s = leer(), renovando = null;
+    const guardar = v => { s = v; try { v ? localStorage.setItem(LLAVE, JSON.stringify(v)) : localStorage.removeItem(LLAVE); } catch {} };
+    async function pedir(tipo, cuerpo) {
+      const r = await fetch(`${SUPABASE.url}/auth/v1/token?grant_type=${tipo}`, { method: 'POST', cache: 'no-store',
+        headers: { apikey: SUPABASE.clave, 'Content-Type': 'application/json' }, body: JSON.stringify(cuerpo) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw Object.assign(new Error(j.msg || j.error_description || `HTTP ${r.status}`), { status: r.status });
+      guardar({ token: j.access_token, renovar: j.refresh_token, vence: Date.now() + (j.expires_in || 3600) * 1000, correo: j.user?.email || s?.correo || '' });
+    }
+    return {
+      entrar: (c, k) => pedir('password', { email: c, password: k }),
+      async token(forzar) {
+        const d = leer(); if (d && (!s || d.vence > s.vence)) s = d;
+        if (!s) throw new SinSesion();
+        if (forzar || Date.now() > s.vence - 60000) {
+          renovando ||= pedir('refresh_token', { refresh_token: s.renovar })
+            .catch(e => { if (e.status >= 400 && e.status < 500 && e.status !== 429) { guardar(null); throw new SinSesion(); } throw e; })
+            .finally(() => { renovando = null; });
+          await renovando;
+        }
+        return s.token;
+      },
+    };
+  })();
+  async function api(ruta, op = {}) {
+    for (let i = 0; ; i++) {
+      const token = await Sesion.token(i > 0);
+      const r = await fetch(SUPABASE.url + ruta, { cache: 'no-store', ...op, headers: { apikey: SUPABASE.clave, Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' } });
+      if (r.status === 401 && !i) continue;
+      if (r.status === 401) throw new SinSesion();
+      const t = await r.text(); const j = t ? JSON.parse(t) : null;
+      if (!r.ok) throw Object.assign(new Error(j?.message || `HTTP ${r.status}`), { status: r.status });
+      return j;
+    }
+  }
+  const rpc = (f, a) => api('/rest/v1/rpc/' + f, { method: 'POST', body: JSON.stringify(a) });
+  const archivo = n => api(`/storage/v1/object/authenticated/red/${n}.json`);
+  const dlg = document.getElementById('entrar'), fEnt = document.getElementById('entrar-form');
+  fEnt.addEventListener('submit', async e => {
+    e.preventDefault();
+    try { await Sesion.entrar(fEnt.elements.email.value.trim(), fEnt.elements.clave.value); dlg.close(); cargar(); }
+    catch (err) { const p = fEnt.querySelector('.err'); p.textContent = err.status === 400 ? 'El correo o la contraseña no son correctos.' : 'No se pudo entrar.'; p.hidden = false; }
+  });
+
+  /* ===== Utilidades ===== */
+  const $ = id => document.getElementById(id);
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const nf = (n, d = 1) => (n ?? 0).toLocaleString('es-CO', { minimumFractionDigits: d, maximumFractionDigits: d });
+  const hoyCo = () => new Date(Date.now() - DESFASE * 1000).toISOString().slice(0, 10);
+  const ahoraSeg = () => { const d = new Date(Date.now() - DESFASE * 1000); return d.getUTCHours() * 3600 + d.getUTCMinutes() * 60; };
+  const sumar = (d, n) => { const f = new Date(d + 'T00:00:00Z'); f.setUTCDate(f.getUTCDate() + n); return f.toISOString().slice(0, 10); };
+  const SEM = ['dom', 'lun', 'mar', 'mié', 'jue', 'vie', 'sáb'];
+  const fDia = d => `${SEM[new Date(d + 'T00:00:00Z').getUTCDay()]} ${d.slice(8, 10)}/${d.slice(5, 7)}`;
+  const horaTxt = ep => new Date(ep * 1000).toLocaleTimeString('es-CO', { hour: 'numeric', minute: '2-digit', timeZone: 'America/Bogota' });
+  const rad = x => x * Math.PI / 180;
+  const dist = (a, b) => { const dLa = rad(b[0] - a[0]), dLo = rad(b[1] - a[1]); const h = Math.sin(dLa / 2) ** 2 + Math.cos(rad(a[0])) * Math.cos(rad(b[0])) * Math.sin(dLo / 2) ** 2; return 2 * 6371000 * Math.asin(Math.sqrt(h)); };
+  const centroDe = (lat, lon) => Object.entries(CENTROS).reduce((m, [k, c]) => { const d = Math.min(...c.centros.map(x => dist([lat, lon], x))); return d < m[1] ? [k, d] : m; }, [null, Infinity])[0];
+  const munCentro = m => { const u = String(m || '').toUpperCase(); return Object.keys(CENTROS).find(k => u.includes(CENTROS[k].mun.slice(0, 4))) || null; };
+
+  /* ===== Red ===== */
+  function prepRed(j) {
+    let la = 0, lo = 0, n = 0; j.tramos.forEach(t => { la += t[3]; lo += t[4]; n++; });
+    const lat0 = la / n, lon0 = lo / n, kx = Math.cos(rad(lat0)) * 111320, ky = 110574, C = 60;
+    const P = (a, b) => [(b - lon0) * kx, (a - lat0) * ky];
+    const rej = new Map();
+    const tr = j.tramos.map((t, i) => {
+      const pts = []; for (let k = 3; k < t.length; k += 2) pts.push([t[k], t[k + 1]]);
+      const m = pts[Math.floor(pts.length / 2)], a = pts[Math.floor((pts.length - 1) / 2)];
+      const x = { i, m: t[2], va: t[1] !== 1, medio: P((m[0] + a[0]) / 2, (m[1] + a[1]) / 2) };
+      const k = Math.floor(x.medio[0] / C) + ',' + Math.floor(x.medio[1] / C); (rej.get(k) || rej.set(k, []).get(k)).push(x);
+      return x;
+    });
+    const xs = tr.map(t => t.medio[0]), ys = tr.map(t => t.medio[1]);
+    return { clave: j.clave, nombre: j.nombre, P, C, rej, tr, caja: [Math.min(...xs) - MARGEN, Math.min(...ys) - MARGEN, Math.max(...xs) + MARGEN, Math.max(...ys) + MARGEN],
+      total26: tr.filter(t => t.va).reduce((s, t) => s + t.m, 0) };
+  }
+  function cubrir(R, a, b, out) {
+    const C = R.C, dx = b[0] - a[0], dy = b[1] - a[1], L2 = dx * dx + dy * dy;
+    for (let x = Math.floor((Math.min(a[0], b[0]) - RADIO) / C); x <= Math.floor((Math.max(a[0], b[0]) + RADIO) / C); x++)
+      for (let y = Math.floor((Math.min(a[1], b[1]) - RADIO) / C); y <= Math.floor((Math.max(a[1], b[1]) + RADIO) / C); y++) {
+        const l = R.rej.get(x + ',' + y); if (!l) continue;
+        for (const t of l) { if (out.has(t.i)) continue; const p = t.medio;
+          let f = L2 ? ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / L2 : 0; f = Math.max(0, Math.min(1, f));
+          if (Math.hypot(p[0] - a[0] - f * dx, p[1] - a[1] - f * dy) <= RADIO) out.add(t.i); }
+      }
+  }
+  const dentro = (R, p) => p[0] >= R.caja[0] && p[0] <= R.caja[2] && p[1] >= R.caja[1] && p[1] <= R.caja[3];
+
+  /* ===== Analizar un día de un centro ===== */
+  function analizar(dia, centro, resp, reportes, redes) {
+    const C = CENTROS[centro];
+    const porTec = new Map();
+    (resp.reportes || []).forEach(([id, nombre, ep, lat, lon, prec]) => {
+      if (prec != null && prec > PREC) return;
+      if (centroDe(lat, lon) !== centro) return;
+      let t = porTec.get(id); if (!t) porTec.set(id, t = { nombre: nombre || 'Sin nombre', r: [] });
+      const u = t.r[t.r.length - 1]; if (!u || ep > u[0]) t.r.push([ep, lat, lon]);
+    });
+    // red recorrida (toda la red del centro, solo caminando) y avance 2026
+    const cub = {}; let gpsM = 0, seg = 0;
+    redes.forEach(R => cub[R.clave] = new Set());
+    porTec.forEach(t => {
+      const R0 = t.r;
+      for (let k = 1; k < R0.length; k++) {
+        const a = R0[k - 1], b = R0[k], dt = b[0] - a[0]; if (dt <= 0 || dt > HUECO) continue;
+        const dm = dist([a[1], a[2]], [b[1], b[2]]); seg += dt;
+        if (dm / dt > PIE) continue;
+        gpsM += dm;
+        redes.forEach(R => { const p = R.P(a[1], a[2]), q = R.P(b[1], b[2]); if (dentro(R, p) || dentro(R, q)) cubrir(R, p, q, cub[R.clave]); });
+      }
+    });
+    const redM = redes.reduce((s, R) => s + [...cub[R.clave]].reduce((a, i) => a + R.tr[i].m, 0), 0);
+    // lecturas
+    const todas = [...porTec.values()].flatMap(t => t.r).sort((a, b) => a[0] - b[0]);
+    const ints = []; porTec.forEach(t => { for (let k = 1; k < t.r.length; k++) ints.push(t.r[k][0] - t.r[k - 1][0]); });
+    ints.sort((a, b) => a - b);
+    const mediana = ints.length ? ints[Math.floor(ints.length / 2)] : null;
+    // reportes del día en este centro
+    const rep = reportes.filter(r => r.fecha === dia && r.tipo !== 'JORN' && (munCentro(r.municipio) || (r.lat != null ? centroDe(r.lat, r.lon) : null)) === centro);
+    const conGps = [], sinGps = [];
+    rep.forEach(r => {
+      if (r.lat == null || !r.hora) { sinGps.push({ r, motivo: 'sin coordenadas u hora' }); return; }
+      const t0 = Date.parse(r.hora) / 1000;
+      const cerca = todas.filter(p => Math.abs(p[0] - t0) <= VENTANA_REP);
+      if (!cerca.length) { sinGps.push({ r, motivo: 'no había GPS a esa hora' }); return; }
+      const d = Math.min(...cerca.map(p => dist([p[1], p[2]], [r.lat, r.lon])));
+      (d <= CERCA_REP ? conGps : sinGps).push(d <= CERCA_REP ? r : { r, motivo: `el GPS estaba a ${Math.round(d)} m` });
+    });
+    // Fin de jornada
+    const jorn = reportes.filter(r => r.fecha === dia && r.tipo === 'JORN' && munCentro(r.municipio) === centro);
+    let repM = null;
+    if (jorn.length) repM = jorn.reduce((s, j) => {
+      const tot = +j.metros || 0, m = String(j.detalle || '').match(/red\s+acometida\s*:?\s*(\d+)/i);
+      return s + tot - (m ? +m[1] : 0);
+    }, 0);
+    return { dia, tecs: [...porTec.values()].map(t => t.nombre), lecturas: todas.length, ultima: todas.length ? todas[todas.length - 1][0] : null,
+      primera: todas.length ? todas[0][0] : null, mediana, seg, gpsM, redM, cub, rep, conGps, sinGps, repM, jorn: jorn.length > 0 };
+  }
+
+  /* ===== Semáforo ===== */
+  const NIV = { ok: ['🟢', 'ok'], med: ['🟡', 'med'], mal: ['🔴', 'mal'], gris: ['⚪', 'gris'], pre: ['⚪', 'gris'] };
+  function evaluar(a, esHoy, tieneRed, primerGps) {
+    const ev = {}, avisos = [];
+    const trabajo = a.lecturas > 0 || a.rep.length > 0 || a.jorn;
+    if (!primerGps || a.dia < primerGps) {   // antes de que el técnico compartiera la ubicación: solo lo reportado
+      ev.gps = ['gris', 'Aún sin GPS', 'El técnico todavía no compartía la ubicación'];
+      ev.rep = ['gris', a.rep.length ? `${a.rep.length} reportes` : 'Sin reportes', 'Sin GPS para comparar'];
+      ev.metros = ['gris', a.repM != null ? `${nf(a.repM / 1000)} km` : '—', a.repM != null ? 'reportados (sin GPS para comparar)' : ''];
+      ev.jorn = a.jorn ? ['ok', 'Reportado', a.repM != null ? `${nf(a.repM / 1000)} km de red` : ''] : ['gris', '—', ''];
+      return { ev, avisos, peor: trabajo ? 'pre' : 'gris' };
+    }
+    // GPS
+    if (esHoy) {
+      const h = ahoraSeg(), laboral = h >= 6 * 3600 && h <= 18 * 3600;
+      if (!a.ultima) { ev.gps = laboral ? ['mal', 'Sin GPS hoy', 'El celular no ha mandado ubicación'] : ['gris', 'Sin GPS', 'Fuera del horario']; if (laboral) avisos.push(['mal', 'Hoy no ha llegado ninguna ubicación del técnico. Revisa que tenga la ubicación compartida y que el robot esté abierto.']); }
+      else { const min = Math.round((Date.now() / 1000 - a.ultima) / 60);
+        const n = min <= 10 ? 'ok' : min <= 30 ? 'med' : laboral ? 'mal' : 'gris';
+        ev.gps = [n, `hace ${min} min`, `Última ubicación ${horaTxt(a.ultima)} · ${a.lecturas} lecturas`];
+        if (n === 'mal') avisos.push(['mal', `El GPS no reporta desde las ${horaTxt(a.ultima)} (hace ${min} min). Puede ser el celular sin señal, la ubicación apagada o el robot cerrado.`]);
+        else if (n === 'med') avisos.push(['med', `El GPS lleva ${min} min sin reportar.`]); }
+    } else ev.gps = a.lecturas ? ['ok', `${a.lecturas} lecturas`, `${horaTxt(a.primera)} a ${horaTxt(a.ultima)}`] : trabajo ? ['mal', 'Sin GPS', 'Hubo reportes pero no ubicación'] : ['gris', 'Sin trabajo', 'No hubo GPS ni reportes'];
+    if (a.mediana && a.mediana > 300) avisos.push(['med', `El celular manda la ubicación cada ${Math.round(a.mediana / 60)} min (lo normal es 1 a 2). Pídele al técnico ubicación «precisa» y sin ahorro de batería.`]);
+    // Reportes vs GPS
+    const nr = a.rep.length;
+    if (!nr) ev.rep = ['gris', 'Sin reportes', 'No hay válvulas, anomalías ni fugas'];
+    else { const p = a.conGps.length / nr; ev.rep = [p === 1 ? 'ok' : p >= .5 ? 'med' : 'mal', `${a.conGps.length} de ${nr}`, 'reportes con GPS cerca a esa hora'];
+      a.sinGps.forEach(x => avisos.push([p >= .5 ? 'med' : 'mal', `${TIPO[x.r.tipo] || x.r.tipo} <b>${esc(x.r.codigo || '')}</b>${x.r.hora ? ' de las ' + horaTxt(Date.parse(x.r.hora) / 1000) : ''}${x.r.direccion ? ' (' + esc(x.r.direccion) + ')' : ''}: ${esc(x.motivo)}.`])); }
+    // Metros
+    if (!tieneRed) ev.metros = ['gris', 'Sin plano', 'No tenemos la red de esta zona'];
+    else if (a.repM == null) ev.metros = esHoy ? ['gris', `${nf(a.redM / 1000)} km GPS`, 'Falta Fin de jornada para comparar'] : trabajo ? ['mal', `${nf(a.redM / 1000)} km GPS`, 'No se reportó Fin de jornada'] : ['gris', '—', ''];
+    else { const dif = a.repM ? (a.redM - a.repM) / a.repM : 0, ad = Math.abs(dif);
+      const n = ad <= .10 ? 'ok' : ad <= .25 ? 'med' : 'mal';
+      ev.metros = [n, `${dif >= 0 ? '+' : ''}${nf(dif * 100, 0)} %`, `GPS ${nf(a.redM / 1000)} km · reportado ${nf(a.repM / 1000)} km`];
+      if (n !== 'ok') avisos.push([n, `La red que marca el GPS (${nf(a.redM / 1000)} km) ${dif > 0 ? 'supera' : 'es menor que'} lo reportado en Fin de jornada (${nf(a.repM / 1000)} km) en ${nf(ad * 100, 0)} %.${dif > 0 ? ' Puede ser por calles por donde pasó sin revisar.' : ' Puede ser por ratos sin GPS.'}`]); }
+    // Fin de jornada
+    ev.jorn = a.jorn ? ['ok', 'Reportado', a.repM != null ? `${nf(a.repM / 1000)} km de red` : ''] : esHoy ? ['gris', 'Pendiente', 'Se reporta al terminar el día'] : trabajo ? ['mal', 'Falta', 'No se reportó Fin de jornada'] : ['gris', '—', ''];
+    if (!a.jorn && !esHoy && trabajo) avisos.push(['mal', 'No se reportó Fin de jornada ese día.']);
+    const peor = ['mal', 'med', 'ok'].find(n => Object.values(ev).some(e => e[0] === n)) || 'gris';
+    return { ev, avisos, peor };
+  }
+
+  /* ===== Cargar ===== */
+  const st = { centro: 'oca', dia: hoyCo() };
+  let cargando = null, cacheDia = new Map(), redesCache = {}, infCache = null;
+  async function cargar() {
+    const yo = Symbol(); cargando = yo;
+    const { centro, dia } = st, C = CENTROS[centro], esHoy = dia === hoyCo();
+    $('estado').hidden = false; $('estado').className = 'estado'; $('estado').textContent = 'Cargando…';
+    try {
+      const redes = await Promise.all(C.zonas.map(z => (redesCache[z] ||= archivo(z).then(prepRed))));
+      const inf = await (infCache ||= archivo('avance_informes').catch(() => ({})));
+      const desde = sumar(dia, -(DIAS - 1));
+      const repResp = await rpc('reportes_periodo', { p_desde: desde, p_hasta: dia });
+      const reportes = repResp.reportes || [];
+      const dias = []; for (let d = dia; d >= desde; d = sumar(d, -1)) dias.push(d);
+      const res = new Map(); let hechos = 0;
+      const cola = dias.slice();
+      await Promise.all([0, 1, 2].map(async () => {
+        while (cola.length) {
+          const d = cola.shift();
+          const k = d + (d === hoyCo() ? ':' + Date.now() : '');
+          let resp = d !== hoyCo() && cacheDia.get(d);
+          if (!resp) { resp = await rpc('recorridos_dia', { p_dia: d }); if (d !== hoyCo()) cacheDia.set(d, resp); }
+          res.set(d, analizar(d, centro, resp, reportes, redes));
+          hechos++; if (cargando === yo) $('estado').textContent = `Revisando ${hechos} de ${dias.length} días…`;
+        }
+      }));
+      if (cargando !== yo) return;
+      // avance 2026 por zona: informes + GPS desde INICIO_2026
+      const avance = redes.map(R => {
+        const ok = new Set((inf[R.clave] || []).map(x => x[0]).filter(i => R.tr[i] && R.tr[i].va));
+        res.forEach((a, d) => { if (d >= INICIO_2026) a.cub[R.clave].forEach(i => { if (R.tr[i].va) ok.add(i); }); });
+        const km = [...ok].reduce((s, i) => s + R.tr[i].m, 0);
+        return { nombre: R.nombre, km, total: R.total26 };
+      });
+      pintar(res, avance, esHoy, redes.length > 0, repResp.sincronizado);
+      $('estado').hidden = true;
+    } catch (e) {
+      if (e instanceof SinSesion) { $('estado').textContent = 'Inicia sesión para ver el control.'; dlg.showModal(); }
+      else if (e.status === 404 && /reportes_periodo/.test(e.message)) { $('estado').className = 'estado err'; $('estado').textContent = 'Falta activar la copia de los reportes (Apps Script).'; }
+      else { $('estado').className = 'estado err'; $('estado').textContent = 'No se pudo cargar: ' + e.message; }
+    }
+  }
+
+  function pintar(res, avance, esHoy, tieneRed, sincronizado) {
+    const primerGps = [...res.values()].filter(x => x.lecturas).map(x => x.dia).sort()[0] || null;
+    const a = res.get(st.dia), { ev, avisos, peor } = evaluar(a, esHoy, tieneRed, primerGps);
+    const card = (k, titulo) => { const [n, v, d] = ev[k]; return `<div class="card ${NIV[n][1]}"><h3>${NIV[n][0]} ${titulo}</h3><div class="v">${v}</div><div class="d">${d}</div></div>`; };
+    const titulo = { ok: ['✅', 'Todo va bien', 'El GPS y los reportes concuerdan.'], med: ['⚠️', 'Hay cosas para revisar', 'Mira los avisos de abajo.'], mal: ['❗', 'Hay problemas', 'Mira los avisos de abajo.'], gris: ['⏸️', 'Sin trabajo registrado', 'No hubo GPS ni reportes ese día.'], pre: ['📋', 'Solo lo reportado', 'Ese día el técnico todavía no compartía la ubicación.'] }[peor];
+    const filas = [...res.values()].map(x => ({ x, e: evaluar(x, x.dia === hoyCo(), tieneRed, primerGps) })).filter(({ x, e }) => e.peor !== 'gris' || x.dia === st.dia);
+    const sinc = sincronizado ? Math.round((Date.now() - Date.parse(sincronizado)) / 60000) : null;
+    $('main').innerHTML = `
+      <div class="resumen"><div class="gran">${titulo[0]}</div><div><b>${titulo[1]} · ${esc(CENTROS[st.centro].nombre)}, ${fDia(st.dia)}</b><span>${titulo[2]}${a.tecs.length ? ' Técnico(s) con GPS: ' + a.tecs.map(esc).join(', ') + '.' : ''}</span></div></div>
+      <div class="cards">${card('gps', 'GPS del técnico')}${card('rep', 'Reportes vs GPS')}${card('metros', 'Metros GPS vs reportados')}${card('jorn', 'Fin de jornada')}
+        ${tieneRed ? `<div class="card ok"><h3>📈 Avance 2026</h3>${avance.map(z => `<div class="d"><b>${esc(z.nombre)}</b>: ${nf(z.km / 1000)} de ${nf(z.total / 1000)} km (${nf(z.km / z.total * 100, 0)} %)</div><div class="barra"><i style="width:${Math.min(100, z.km / z.total * 100)}%"></i></div>`).join('')}</div>` : ''}</div>
+      <div class="panel"><h2>Avisos</h2>${avisos.length ? avisos.map(([n, t]) => `<div class="aviso"><span>${NIV[n][0]}</span><span>${t}</span></div>`).join('') : '<div class="aviso"><span>🟢</span><span>No hay avisos.</span></div>'}</div>
+      <div class="panel"><h2>Cuánto se hace cada día · últimos ${DIAS} días</h2><div class="tabla"><table>
+        <thead><tr><th>Día</th><th class="n">Horas con GPS</th><th class="n">Red por GPS (km)</th><th class="n">Reportado (km)</th><th class="n">Diferencia</th><th class="n">Reportes</th><th class="n">Con GPS</th><th>Estado</th></tr></thead>
+        <tbody>${filas.map(({ x, e }) => {
+          const dif = x.repM ? (x.redM - x.repM) / x.repM : null;
+          return `<tr class="${x.dia === st.dia ? 'hoy' : ''}"><td>${fDia(x.dia)}</td><td class="n">${x.seg ? nf(x.seg / 3600) : '—'}</td><td class="n">${tieneRed && x.lecturas ? nf(x.redM / 1000, 2) : '—'}</td><td class="n">${x.repM != null ? nf(x.repM / 1000, 2) : '—'}</td>
+            <td class="n">${dif != null && x.lecturas ? (dif >= 0 ? '+' : '') + nf(dif * 100, 0) + ' %' : '—'}</td><td class="n">${x.rep.length || '—'}</td><td class="n">${x.rep.length ? x.conGps.length : '—'}</td>
+            <td><span class="chip ${NIV[e.peor][1]}">${{ ok: 'Bien', med: 'Revisar', mal: 'Problema', gris: 'Sin trabajo', pre: 'Sin GPS (antes)' }[e.peor]}</span></td></tr>`; }).join('')}</tbody></table></div>
+        ${filas.length ? '' : '<p>No hubo trabajo en estos días.</p>'}<p class="pie">«Red por GPS»: tubería por donde pasó el técnico caminando (tramo a ≤ 25 m del trazo; en moto no cuenta). «Reportado»: Fin de jornada menos la red de acometida.
+          «Con GPS»: reportes con una ubicación del técnico a ≤ 100 m y ± 15 min. Los días antes de que el técnico compartiera la ubicación solo muestran lo reportado. ${sinc != null ? `Reportes copiados de la hoja hace ${sinc} min.` : ''}</p></div>`;
+    $('main').hidden = false;
+  }
+
+  /* ===== Controles ===== */
+  function pintarCentros() {
+    $('centros').innerHTML = Object.entries(CENTROS).map(([k, c]) => `<button type="button" data-c="${k}" aria-pressed="${st.centro === k}">${c.nombre}</button>`).join('');
+  }
+  $('centros').addEventListener('click', e => { const b = e.target.closest('[data-c]'); if (!b) return; st.centro = b.dataset.c; pintarCentros(); cargar(); });
+  $('dia').value = st.dia; $('dia').max = hoyCo(); $('dia').min = sumar(hoyCo(), -90);
+  $('dia').addEventListener('change', () => { if ($('dia').value) { st.dia = $('dia').value; cargar(); } });
+  $('actualizar').addEventListener('click', () => cargar());
+  setInterval(() => { if (st.dia === hoyCo() && !document.hidden) cargar(); }, 5 * 60 * 1000);
+  const q = new URLSearchParams(location.search); if (CENTROS[q.get('centro')]) st.centro = q.get('centro');
+  pintarCentros(); cargar();
+})();
+</script>
+</body>
+</html>
