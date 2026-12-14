@@ -77,7 +77,7 @@
 <dialog id="entrar" style="border:0;border-radius:14px;padding:22px;max-width:360px;width:92vw">
   <form id="entrar-form" style="display:flex;flex-direction:column;gap:8px">
     <h2 style="margin:0;color:#003C68">Iniciar sesión</h2>
-    <label>Correo<br><input name="email" type="email" autocomplete="username" required style="width:100%;padding:8px"></label>
+    <label>Usuario<br><input name="email" type="text" autocapitalize="none" placeholder="ej. july" autocomplete="username" required style="width:100%;padding:8px"></label>
     <label>Contraseña<br><input name="clave" type="password" autocomplete="current-password" required style="width:100%;padding:8px"></label>
     <p class="err" role="alert" hidden style="color:#B3261E;margin:0"></p>
     <button class="btn" type="submit" style="background:#003C68;color:#fff">Entrar</button>
@@ -113,7 +113,7 @@
       guardar({ token: j.access_token, renovar: j.refresh_token, vence: Date.now() + (j.expires_in || 3600) * 1000, correo: j.user?.email || s?.correo || '' });
     }
     return {
-      entrar: (c, k) => pedir('password', { email: c, password: k }),
+      entrar: (c, k) => pedir('password', { email: (/@/.test(c) ? c : c.toLowerCase().replace(/\s+/g, '') + '@obra.ciconstructores.com'), password: k }),   // «july» = july@obra.ciconstructores.com
       async token(forzar) {
         const d = leer(); if (d && (!s || d.vence > s.vence)) s = d;
         if (!s) throw new SinSesion();
@@ -144,7 +144,7 @@
   fEnt.addEventListener('submit', async e => {
     e.preventDefault();
     try { await Sesion.entrar(fEnt.elements.email.value.trim(), fEnt.elements.clave.value); dlg.close(); cargar(); cargarRobot(); }
-    catch (err) { const p = fEnt.querySelector('.err'); p.textContent = err.status === 400 ? 'El correo o la contraseña no son correctos.' : 'No se pudo entrar.'; p.hidden = false; }
+    catch (err) { const p = fEnt.querySelector('.err'); p.textContent = err.status === 400 ? 'El usuario o la contraseña no son correctos.' : 'No se pudo entrar.'; p.hidden = false; }
   });
 
   /* ===== Utilidades ===== */
