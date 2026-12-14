@@ -11,7 +11,7 @@
   - Toma el GPS de los técnicos (función recorridos_dia de Supabase, la misma de «Recorridos»).
   - Toma la red de cada frente de trabajo del almacenamiento privado de Supabase (bucket «red»: oca1.json, oca2.json,
     gua1.json, gua2.json). Esa red se sacó de los planos RESEGUIMIENTO 2026 de Metrogas (21/10/2026, V2).
-  - Cuenta un tramo como recorrido cuando su punto medio queda a 25 m o menos del trazo GPS (misma regla de los informes
+  - Cuenta un tramo como recorrido cuando al menos el 60 % de su largo queda a 20 m o menos del trazo GPS (misma regla de los informes
     de Metrogas: el tramo cuenta completo).
   - Los PDF se sacan con «Imprimir → Guardar como PDF» del navegador.
 -->
@@ -144,7 +144,7 @@
   const HUECO = 15 * 60;            // s: entre dos reportes más separados no se une el trazo
   const VEL_MAX = 33;               // m/s (≈120 km/h): saltos más rápidos son errores del GPS
   const VEL_PIE = 2.2;              // m/s (≈8 km/h): solo cuenta red y km GPS lo recorrido caminando (en moto no, como la app de Metrogas)
-  const PRECISION_MAX = 150;        // m: se ignoran puntos con más error
+  const PRECISION_MAX = 50;         // m: se ignoran puntos con más error
   const MARGEN = 300;               // m alrededor de la red para considerar que el técnico estaba en el frente
   const DESFASE = 5 * 3600;         // Colombia UTC-5
   const MAX_DIAS = 92;
@@ -250,7 +250,7 @@
     const caja = [Math.min(...xs) - MARGEN, Math.min(...ys) - MARGEN, Math.max(...xs) + MARGEN, Math.max(...ys) + MARGEN];
     const total = tramos.filter(t => !t.hecho25).reduce((s, t) => s + t.m, 0);   // solo el programa 2026
     const pendiente0 = tramos.filter(t => !t.hecho25).reduce((s, t) => s + t.m, 0);
-    return { clave: j.clave, nombre: j.nombre, centro: j.centro, fuente: j.fuente, diam: j.diam, tramos, valvulas: j.valvulas || [], P, C, rej, rejT, caja, total, pendiente0 };
+    return { clave: j.clave, nombre: j.nombre, centro: j.centro, fuente: j.fuente, diam: j.diam, tramos, tr: tramos, valvulas: j.valvulas || [], P, C, rej, rejT, caja, total, pendiente0 };
   }
   const dentro = (red, p) => p[0] >= red.caja[0] && p[0] <= red.caja[2] && p[1] >= red.caja[1] && p[1] <= red.caja[3];
   function cercania(red, p) {   // distancia al punto medio de tramo más cercano, o Infinity si pasa de MARGEN
@@ -287,6 +287,43 @@
     }
   }
 
+  /* ===== Regla de recorrido (igual en mapa, Recorridos, Control e Informes) =====
+     Un tramo cuenta si el técnico caminó A LO LARGO de él: al menos el 60 % del tramo queda a 20 m o menos del trazo
+     (muestras cada 5 m). Así no cuentan las calles paralelas que solo quedan cerca. Lecturas con error > 50 m no se usan. */
+  const LARGO_RADIO = 20, LARGO_FRACCION = 0.6, LARGO_PASO = 5, PRECISION_UTIL = 50;
+  function muestrasRed(R, pts, P, usar) {   // pts(i) → [[lat,lon]…]; usar(i) → si el tramo entra
+    if (R._mu) return R._mu;
+    const C = 25, rej = new Map(), tot = [];
+    R.tr.forEach((t, i) => {
+      if (usar && !usar(i)) return;
+      const xy = pts(i).map(p => P(p[0], p[1])); let n = 0;
+      for (let k = 1; k < xy.length; k++) {
+        const a = xy[k - 1], b = xy[k], L = Math.hypot(b[0] - a[0], b[1] - a[1]), m = Math.max(1, Math.round(L / LARGO_PASO));
+        for (let j = 0; j < m; j++) { const p = [a[0] + (b[0] - a[0]) * j / m, a[1] + (b[1] - a[1]) * j / m];
+          const key = Math.floor(p[0] / C) + ',' + Math.floor(p[1] / C); (rej.get(key) || rej.set(key, []).get(key)).push([i, n++, p]); }
+      }
+      if (xy.length) { const p = xy[xy.length - 1], key = Math.floor(p[0] / C) + ',' + Math.floor(p[1] / C); (rej.get(key) || rej.set(key, []).get(key)).push([i, n++, p]); }
+      tot[i] = Math.max(1, n);
+    });
+    return (R._mu = { C, rej, tot });
+  }
+  function cubrirLargo(M, segs) {   // segs: [[a, b], …] en metros locales → Set de tramos recorridos
+    const vistos = new Map(), C = M.C;
+    segs.forEach(([a, b]) => {
+      const dx = b[0] - a[0], dy = b[1] - a[1], L2 = dx * dx + dy * dy;
+      for (let x = Math.floor((Math.min(a[0], b[0]) - LARGO_RADIO) / C); x <= Math.floor((Math.max(a[0], b[0]) + LARGO_RADIO) / C); x++)
+        for (let y = Math.floor((Math.min(a[1], b[1]) - LARGO_RADIO) / C); y <= Math.floor((Math.max(a[1], b[1]) + LARGO_RADIO) / C); y++) {
+          const l = M.rej.get(x + ',' + y); if (!l) continue;
+          for (const [i, n, p] of l) {
+            let f = L2 ? ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / L2 : 0; f = Math.max(0, Math.min(1, f));
+            if (Math.hypot(p[0] - a[0] - f * dx, p[1] - a[1] - f * dy) <= LARGO_RADIO) (vistos.get(i) || vistos.set(i, new Set()).get(i)).add(n);
+          }
+        }
+    });
+    const out = new Set(); vistos.forEach((s, i) => { if (s.size / M.tot[i] >= LARGO_FRACCION) out.add(i); });
+    return out;
+  }
+
   /* ===== GPS de un día → por técnico, por frente ===== */
   function analizarDia(resp, redes) {
     const porTec = new Map();
@@ -309,16 +346,15 @@
       const zonaDe = R.map(x => { let mejor = null, dm = Infinity; redes.forEach(red => { const d = cercania(red, red.P(x[1], x[2])); if (d < dm) { dm = d; mejor = red.clave; } }); return mejor; });
       redes.forEach(red => {
         const z = res[red.clave]; let tec = null, trazo = null;
-        const sumar = () => (tec ||= z.tecs.get(t.id) || z.tecs.set(t.id, { nombre: t.nombre, seg: 0, m: 0, cub: new Set(), ini: Infinity, fin: 0 }).get(t.id));
+        const sumar = () => (tec ||= z.tecs.get(t.id) || z.tecs.set(t.id, { nombre: t.nombre, seg: 0, m: 0, cub: new Set(), segs: [], ini: Infinity, fin: 0 }).get(t.id));
         for (let k = 0; k < R.length; k++) {
           const p = red.P(R[k][1], R[k][2]); if (zonaDe[k] !== red.clave) { trazo = null; continue; }
           sumar(); tec.ini = Math.min(tec.ini, R[k][0]); tec.fin = Math.max(tec.fin, R[k][0]);
-          if (aPie(R, k)) cubrir(red, p, p, tec.cub);
           if (k > 0) {
             const q = red.P(R[k - 1][1], R[k - 1][2]), dt = R[k][0] - R[k - 1][0], dm = Math.hypot(p[0] - q[0], p[1] - q[1]);
             if (zonaDe[k - 1] === red.clave && dt <= HUECO && dm / Math.max(dt, 1) <= VEL_MAX) {
               tec.seg += dt;
-              if (dm / Math.max(dt, 1) <= VEL_PIE) { tec.m += dm; cubrir(red, q, p, tec.cub); }
+              if (dm / Math.max(dt, 1) <= VEL_PIE) { tec.m += dm; tec.segs.push([q, p]); }
               if (!trazo) { trazo = [[R[k - 1][1], R[k - 1][2]]]; z.trazos.push(trazo); }
               trazo.push([R[k][1], R[k][2]]);
             } else trazo = null;
@@ -326,6 +362,7 @@
         }
       });
     });
+    redes.forEach(red => res[red.clave].tecs.forEach(t => { t.cub = cubrirLargo(muestrasRed(red, i => red.tramos[i].pts, red.P, i => !red.tramos[i].hecho25), t.segs); }));
     Object.values(res).forEach(z => z.tecs.forEach(t => t.cub.forEach(i => z.cubiertos.add(i))));
     return res;
   }
@@ -474,7 +511,7 @@
       <h3>Notas de método</h3>
       <p class="nota"><b>Fuente.</b> Ubicación GPS de los celulares de los técnicos (ubicación compartida de Google, leída cada minuto por el robot de CIC y guardada en la base de CIC). Red de cada frente tomada del plano «${esc(I.redes[0].fuente || 'Reseguimiento 2026')}».</p>
       <p class="nota"><b>Programa 2026.</b> Solo se cuenta la red que el plano de reseguimiento 2026 marca «por reseguir»; la red reseguida en 2025 no entra en las cifras. La proyección al inicio del periodo descuenta lo recorrido con GPS desde el ${fCorta(I.inicio)} hasta el día anterior al periodo.</p>
-      <p class="nota"><b>Red recorrida.</b> Longitud cartográfica de los tramos cuyo punto medio quedó a ${RADIO} m o menos del trazo GPS del día; un tramo cuenta completo. El trazo une reportes seguidos con menos de ${HUECO / 60} min de diferencia; los puntos con error mayor a ${PRECISION_MAX} m y los saltos imposibles no se cuentan. El «avance nuevo» solo cuenta red pendiente que no se había recorrido antes.</p>
+      <p class="nota"><b>Red recorrida.</b> Longitud cartográfica de los tramos que el técnico recorrió caminando a lo largo: al menos el 60 % del tramo quedó a 20 m o menos del trazo GPS del día; un tramo cuenta completo. El trazo une reportes seguidos con menos de ${HUECO / 60} min de diferencia; los puntos con error mayor a ${PRECISION_MAX} m y los saltos imposibles no se cuentan. El «avance nuevo» solo cuenta red pendiente que no se había recorrido antes.</p>
       <p class="nota"><b>Lo reportado en los informes CIC.</b> Antes de tener el GPS (y en los días sin él), la red reseguida sale de los informes ya enviados: los metros por día y por diámetro (reporte de Metrogas para Guanentá; «Fin de jornada» para Ocaña) se ubican en los tramos más cercanos, siguiendo la red, a los puntos reportados ese día (poliválvulas, anomalías y fugas). Las cifras cuadran con lo reportado; la ubicación exacta de cada tramo es estimada.</p>
       <p class="nota"><b>Km GPS y horas.</b> Las horas son el tiempo entre reportes seguidos dentro de la zona del frente (red más ${MARGEN} m). Los km GPS y la red recorrida solo cuentan lo recorrido caminando (≤ 8 km/h): lo que el técnico hace en moto no se cuenta, como en la app de Metrogas, que solo graba con la sesión abierta. Los km GPS incluyen repasos, por eso no coincide con los kilómetros de red. Como el celular reporta aproximadamente cada minuto, el trazo entre dos reportes es una línea recta y puede marcar tramos cercanos que no se caminaron o dejar de marcar algunos recorridos.</p>
       <div style="display:flex;gap:30mm;margin-top:26px">
@@ -513,7 +550,7 @@
           <div><i class="l" style="background:${COL.gps}"></i>Trazo GPS de los técnicos</div>
           <div><i style="width:3.2mm;height:3.2mm;border-radius:50%;background:#FFE600;border:.3mm solid #111;margin:0 4.4mm"></i>Poliválvula de anillo (${red.valvulas.filter(v => !v[0]).length})</div>
           <div><i style="width:3.2mm;height:3.2mm;border-radius:50%;background:#E60000;border:.3mm solid #111;margin:0 4.4mm"></i>Poliválvula de troncal (${red.valvulas.filter(v => v[0]).length})</div>
-          <p class="nota" style="margin-top:2mm">Un tramo cuenta como recorrido si su punto medio quedó a ${RADIO} m o menos del trazo GPS.</p></div>
+          <p class="nota" style="margin-top:2mm">Un tramo cuenta como recorrido si al menos el 60 % de su largo quedó a 20 m o menos del trazo GPS (solo a pie, precisión ≤ 50 m).</p></div>
         <div class="pl-caja" style="font-size:7.4pt"><b>Técnicos en el frente:</b> ${[...I.tecs.values()].filter(t => t.frentes.has(red.nombre)).map(t => esc(t.nombre)).join(', ') || '—'}<br>
           <b>Red base:</b> ${esc(red.fuente || '')}<br><b>Mapa base:</b> Esri World Light Gray (Esri, HERE, Garmin, © OpenStreetMap)</div>
         <div class="rot"><div class="r1"><img src="../icon-192.png" alt=""><div><b>COMPAÑÍA DE INGENIEROS CONSTRUCTORES — CIC</b><br><small>Redes de distribución de gas natural · ${esc(I.C.nombre)} · Contrato n.º 102 Metrogas</small></div></div>
