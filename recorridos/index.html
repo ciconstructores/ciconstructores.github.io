@@ -257,8 +257,8 @@
   <form id="entrar-form">
     <h1 id="entrar-tit">Iniciar sesión</h1>
     <p class="entrar-sub">Entra con tu usuario para ver los recorridos de los técnicos.</p>
-    <label for="email">Correo</label>
-    <input id="email" name="email" type="email" autocomplete="username" spellcheck="false" enterkeyhint="next" required autofocus>
+    <label for="email">Usuario</label>
+    <input id="email" name="email" type="text" autocapitalize="none" placeholder="ej. july" autocomplete="username" spellcheck="false" enterkeyhint="next" required autofocus>
     <label for="current-password">Contraseña</label>
     <div class="entrar-clave">
       <input id="current-password" name="current-password" type="password" autocomplete="current-password" enterkeyhint="done" required>
@@ -380,7 +380,7 @@
     return {
       get activa() { sincronizar(); return !!s; },
       get correo() { return s?.correo || ''; },
-      entrar: (correo, clave) => pedirToken('password', { email: correo, password: clave }),
+      entrar: (correo, clave) => pedirToken('password', { email: (/@/.test(correo) ? correo : correo.toLowerCase().replace(/\s+/g, '') + '@obra.ciconstructores.com'), password: clave }),   // «july» = july@obra.ciconstructores.com
       // token vigente; lo renueva si vence en menos de 1 min (o si se pide forzar, tras un 401)
       async token(forzar = false) {
         if (!renovando) sincronizar();
@@ -432,7 +432,7 @@
       dlg.close(); alEntrar();
     } catch (err) {
       errEntrar.textContent = err.codigo === 'email_not_confirmed' ? 'La cuenta todavía no está confirmada: pídele al administrador que la confirme.'
-        : err.status === 400 || err.status === 401 ? 'El correo o la contraseña no son correctos.'
+        : err.status === 400 || err.status === 401 ? 'El usuario o la contraseña no son correctos.'
         : err.status === 429 ? 'Demasiados intentos: espera un momento y vuelve a intentarlo.'
         : 'No se pudo conectar. Revisa el internet y vuelve a intentarlo.';
       errEntrar.hidden = false;
@@ -779,7 +779,7 @@
       <div class="rec-der"><span class="rec-nota">${SVG.info}${DEMO ? 'Datos de ejemplo (técnicos ficticios)' : `Historial de los últimos ${DIAS_GUARDADOS} días`}</span>
         ${dia === hoy && !DEMO && !st.sinSesion ? `<button type="button" class="rec-btn2" data-recargar title="Traer los reportes nuevos de hoy">${SVG.recargar}Actualizar</button>` : ''}
         <button type="button" class="btn-export" data-excel title="Descarga la bitácora y los puntos de este técnico en este día"${sel ? '' : ' disabled'}>${SVG.excel}Excel</button>
-        ${DEMO ? '' : Sesion.activa ? `<span class="rec-sesion" title="Sesión iniciada">${esc(Sesion.correo)}</span><button type="button" class="rec-btn2" data-salir>Salir</button>`
+        ${DEMO ? '' : Sesion.activa ? `<span class="rec-sesion" title="Sesión iniciada">${esc(Sesion.correo.replace('@obra.ciconstructores.com', ''))}</span><button type="button" class="rec-btn2" data-salir>Salir</button>`
           : '<button type="button" class="rec-btn2" data-entrar>Iniciar sesión</button>'}</div>`;
   }
   function alEntrar() { cargarDia(hoyCo(), true); }   // después de iniciar sesión
