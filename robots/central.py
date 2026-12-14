@@ -27,7 +27,7 @@ SIN_VENTANA = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 VENTANA_NUEVA = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
 REINTENTO_SEG = 30          # si un robot continuo se cae, se vuelve a abrir a los 30 s
 MAX_ROBOTS = 5
-VERSION = "2026.12.14-1"
+VERSION = "2026.12.14-2"
 ACTUALIZAR_URL = "https://ciconstructores.github.io/robots/"   # aquí se publican las versiones nuevas
 REVISAR_ACTUALIZACION_SEG = 120                                  # cada 2 min mira si hay versión nueva
 REINICIAR_CODIGO = 5                                             # el .bat vuelve a abrir la Central con este código
@@ -482,6 +482,8 @@ class Robot:
         for linea in proc.stdout:
             self.anotar(linea)
         code = proc.wait()
+        if getattr(proc, "a_proposito", False):
+            return                      # lo cerró la Central (pausa, leer ahora, reinicio): no es una falla
         self._termino(code)
 
     def _termino(self, code):
@@ -540,6 +542,7 @@ class Robot:
     def detener(self, motivo="Detenido"):
         p = self.proc
         if p and p.poll() is None:
+            p.a_proposito = True
             try:
                 if ES_WIN:
                     subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True, creationflags=SIN_VENTANA)
