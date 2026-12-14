@@ -804,6 +804,43 @@
   /* ===== Red Metrogas 2026 y poliválvulas (planos RESEGUIMIENTO 2026; Supabase Storage, bucket privado «red») =====
      Solo cuenta la red del programa 2026 (la que el plano marca «por reseguir»). Verde = ya recorrida con el GPS de los
      técnicos desde INICIO_2026 (punto medio del tramo a ≤ 25 m del trazo); naranja = pendiente; gris = no entra en 2026. */
+  /* ===== Regla de recorrido (igual en mapa, Recorridos, Control e Informes) =====
+     Un tramo cuenta si el técnico caminó A LO LARGO de él: al menos el 60 % del tramo queda a 20 m o menos del trazo
+     (muestras cada 5 m). Así no cuentan las calles paralelas que solo quedan cerca. Lecturas con error > 50 m no se usan. */
+  const LARGO_RADIO = 20, LARGO_FRACCION = 0.6, LARGO_PASO = 5, PRECISION_UTIL = 50;
+  function muestrasRed(R, pts, P, usar) {   // pts(i) → [[lat,lon]…]; usar(i) → si el tramo entra
+    if (R._mu) return R._mu;
+    const C = 25, rej = new Map(), tot = [];
+    R.tr.forEach((t, i) => {
+      if (usar && !usar(i)) return;
+      const xy = pts(i).map(p => P(p[0], p[1])); let n = 0;
+      for (let k = 1; k < xy.length; k++) {
+        const a = xy[k - 1], b = xy[k], L = Math.hypot(b[0] - a[0], b[1] - a[1]), m = Math.max(1, Math.round(L / LARGO_PASO));
+        for (let j = 0; j < m; j++) { const p = [a[0] + (b[0] - a[0]) * j / m, a[1] + (b[1] - a[1]) * j / m];
+          const key = Math.floor(p[0] / C) + ',' + Math.floor(p[1] / C); (rej.get(key) || rej.set(key, []).get(key)).push([i, n++, p]); }
+      }
+      if (xy.length) { const p = xy[xy.length - 1], key = Math.floor(p[0] / C) + ',' + Math.floor(p[1] / C); (rej.get(key) || rej.set(key, []).get(key)).push([i, n++, p]); }
+      tot[i] = Math.max(1, n);
+    });
+    return (R._mu = { C, rej, tot });
+  }
+  function cubrirLargo(M, segs) {   // segs: [[a, b], …] en metros locales → Set de tramos recorridos
+    const vistos = new Map(), C = M.C;
+    segs.forEach(([a, b]) => {
+      const dx = b[0] - a[0], dy = b[1] - a[1], L2 = dx * dx + dy * dy;
+      for (let x = Math.floor((Math.min(a[0], b[0]) - LARGO_RADIO) / C); x <= Math.floor((Math.max(a[0], b[0]) + LARGO_RADIO) / C); x++)
+        for (let y = Math.floor((Math.min(a[1], b[1]) - LARGO_RADIO) / C); y <= Math.floor((Math.max(a[1], b[1]) + LARGO_RADIO) / C); y++) {
+          const l = M.rej.get(x + ',' + y); if (!l) continue;
+          for (const [i, n, p] of l) {
+            let f = L2 ? ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / L2 : 0; f = Math.max(0, Math.min(1, f));
+            if (Math.hypot(p[0] - a[0] - f * dx, p[1] - a[1] - f * dy) <= LARGO_RADIO) (vistos.get(i) || vistos.set(i, new Set()).get(i)).add(n);
+          }
+        }
+    });
+    const out = new Set(); vistos.forEach((s, i) => { if (s.size / M.tot[i] >= LARGO_FRACCION) out.add(i); });
+    return out;
+  }
+
   function redMetrogas(map, op = {}) {   // op.dia: en Recorridos muestra solo la tubería recorrida ese día
     const ZR = { oca1: [8.1687, -73.35725, 8.25346, -73.30335], oca2: [8.22966, -73.37335, 8.26341, -73.35839],
       gua1: [6.43841, -73.27322, 6.50747, -73.19817], gua2: [6.50746, -73.20646, 6.62495, -73.10653] };
@@ -848,18 +885,17 @@
     async function avance(clave, R) {
       const hecho = new Set(), H = hoy();
       for (let d = INICIO_2026; d <= H; d = sumar(d, 1)) {
-        const llave = `cic-avance2:${clave}:${d}`;
+        const llave = `cic-avance3:${clave}:${d}`;
         let lista = null;
         if (d < H) { try { lista = JSON.parse(localStorage.getItem(llave)); } catch {} }
         if (!lista) {
           let resp; try { resp = await rpc('recorridos_dia', { p_dia: d }); } catch (e) { return null; }   // sin permiso de recorridos: no se pinta avance
-          const porTec = new Map(), out = new Set();
-          (resp.reportes || []).forEach(([id, , ep, la, lo, pr]) => { if (pr != null && pr > PREC) return; (porTec.get(id) || porTec.set(id, []).get(id)).push([ep, R.P(la, lo)]); });
+          const porTec = new Map(), segs = [];
+          (resp.reportes || []).forEach(([id, , ep, la, lo, pr]) => { if (pr != null && pr > PRECISION_UTIL) return; (porTec.get(id) || porTec.set(id, []).get(id)).push([ep, R.P(la, lo)]); });
           porTec.forEach(r => { r.sort((a, b) => a[0] - b[0]);
-            const vel = j => { const y = r[j], x = r[j + 1]; if (!y || !x) return Infinity; const dt = x[0] - y[0];
-              return dt > 0 && dt <= HUECO ? Math.hypot(x[1][0] - y[1][0], x[1][1] - y[1][1]) / dt : Infinity; };
-            r.forEach((x, k) => { if (Math.min(vel(k - 1), vel(k)) <= PIE) cubrir(R, x[1], x[1], out);   // solo caminando (en moto no)
-              if (k && vel(k - 1) <= PIE) cubrir(R, r[k - 1][1], x[1], out); }); });
+            for (let k = 1; k < r.length; k++) { const y = r[k - 1], x = r[k], dt = x[0] - y[0];
+              if (dt > 0 && dt <= HUECO && Math.hypot(x[1][0] - y[1][0], x[1][1] - y[1][1]) / dt <= PIE) segs.push([y[1], x[1]]); } });
+          const out = cubrirLargo(muestrasRed(R, i => R.tr[i].pts, R.P, i => R.tr[i].va2026), segs);
           lista = [...out];
           if (d < H) try { localStorage.setItem(llave, JSON.stringify(lista)); } catch {}
         }
