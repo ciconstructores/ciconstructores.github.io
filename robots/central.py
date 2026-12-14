@@ -7,6 +7,10 @@ Panel de consola para ver y manejar todos los robots desde un solo lugar.
   - Teclas: 1-5 elegir · E ejecutar ahora · P pausar/reanudar · R reiniciar · H horario
             G sesión Google · V ver registro · A abrir app · Q salir
   - Los robots se configuran en robots.json (misma carpeta).
+  - Control desde el celular: la Central avisa su estado a Supabase cada 20 s y recibe órdenes
+    (encender, pausar, leer ahora, reiniciar, horario) desde la pestaña Control de la app.
+  - Despertar solo: deja el PC sin suspensión mientras está enchufado y crea la tarea de Windows
+    "CIC Despertar robots" (5:45 a. m.), que despierta el PC y abre la Central si estaba cerrada.
 
 Se abre con "CENTRAL DE ROBOTS.bat".
 """
@@ -23,10 +27,14 @@ SIN_VENTANA = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 VENTANA_NUEVA = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
 REINTENTO_SEG = 30          # si un robot continuo se cae, se vuelve a abrir a los 30 s
 MAX_ROBOTS = 5
-VERSION = "2026.12.11-5"
+VERSION = "2026.12.14-1"
 ACTUALIZAR_URL = "https://ciconstructores.github.io/robots/"   # aquí se publican las versiones nuevas
 REVISAR_ACTUALIZACION_SEG = 120                                  # cada 2 min mira si hay versión nueva
 REINICIAR_CODIGO = 5                                             # el .bat vuelve a abrir la Central con este código
+REMOTO_SEG = 20                                                  # cada 20 s: estado a Supabase y órdenes del celular
+HORA_DESPERTAR = "05:45"                                         # Windows despierta el PC a esta hora
+TAREA_DESPERTAR = "CIC Despertar robots"
+DESPERTAR_VER = 1                                                # súbelo para volver a aplicar la configuración
 
 
 # ---------------------------------------------------------------- librerías
@@ -382,6 +390,7 @@ class Robot:
         self.alerta = ""; self.desde = None; self.reinicio_en = None; self.reinicios = 0
         self.ok_hoy = 0; self.fallos_hoy = 0; self.horas_ok = [0] * 24; self.horas_falla = [0] * 24
         self.dia = ahora().date(); self.ejecutando_desde = None; self.proxima_prog = None
+        self.forzado = None      # fecha: encendido desde el celular fuera de horario (vale solo ese día)
         self.lock = threading.Lock()
 
     # --- datos de configuración
@@ -399,7 +408,7 @@ class Robot:
     def estado(self):
         if self.libre: return "sin configurar"
         if self.pausado: return "pausado"
-        if not en_horario(self.cfg.get("horario")) and not self.vivo(): return "fuera de horario"
+        if not self.dentro() and not self.vivo(): return "fuera de horario"
         if self.continuo:
             if not self.vivo():
                 return "detenido" if self.reinicio_en or self.desde else "iniciando"
@@ -412,6 +421,9 @@ class Robot:
 
     def vivo(self):
         return self.proc is not None and self.proc.poll() is None
+
+    def dentro(self):
+        return en_horario(self.cfg.get("horario")) or self.forzado == ahora().date()
 
     def proxima(self):
         if self.libre or self.pausado: return None
@@ -553,7 +565,7 @@ class Robot:
             if self.continuo: self.arrancar()
             else: self.calcular_proxima_prog()
         else:
-            self.pausado = True; self.detener("Pausado desde la Central")
+            self.pausado = True; self.forzado = None; self.detener("Pausado desde la Central")
 
     def reiniciar(self):
         if self.libre: return
@@ -582,7 +594,7 @@ class Robot:
     # --- ciclo (cada 0,5 s)
     def vigilar(self):
         if self.libre or self.pausado: return
-        dentro = en_horario(self.cfg.get("horario"))
+        dentro = self.dentro()
         if self.continuo:
             if not dentro:
                 if self.vivo(): self.detener("Fuera de horario: robot en pausa hasta la hora de inicio")
@@ -654,6 +666,200 @@ def instalar_archivos(cambios):
         os.replace(tmp, ruta)
 
 
+# ---------------------------------------------------------------- control desde el celular (Supabase)
+def leer_env():
+    """SUPABASE_URL y SUPABASE_SECRET_KEY del .env del robot (el mismo que usa robot_tecnicos.py)."""
+    d = CARPETA
+    while True:
+        ruta = os.path.join(d, ".env")
+        if os.path.isfile(ruta):
+            pares = {}
+            with open(ruta, encoding="utf-8") as f:
+                for linea in f:
+                    if "=" in linea and not linea.lstrip().startswith("#"):
+                        k, v = linea.split("=", 1); pares[k.strip()] = v.strip().strip('"')
+            return pares
+        padre = os.path.dirname(d)
+        if padre == d:
+            return {}
+        d = padre
+
+
+def iso(t):
+    return t.astimezone().isoformat(timespec="seconds") if t else None
+
+
+class Remoto:
+    """Cada REMOTO_SEG: sube el estado de la Central y trae las órdenes que July manda desde la app."""
+    def __init__(self, central):
+        self.c = central; self.pendientes = collections.deque(); self.hechas = collections.deque()
+        self.ultimo_ok = None; self.error = ""
+        env = leer_env(); url, clave = env.get("SUPABASE_URL"), env.get("SUPABASE_SECRET_KEY")
+        self.url = url.rstrip("/") if url else None
+        self.h = {"apikey": clave or "", "Content-Type": "application/json", "User-Agent": "CIC-Central"}
+        if clave and clave.startswith("eyJ"):
+            self.h["Authorization"] = f"Bearer {clave}"
+        self.activo = bool(url and clave)
+
+    def pedir(self, metodo, ruta, cuerpo=None, extra=None):
+        req = urllib.request.Request(self.url + ruta, method=metodo, headers=dict(self.h, **(extra or {})),
+                                     data=json.dumps(cuerpo).encode("utf-8") if cuerpo is not None else None)
+        with urllib.request.urlopen(req, timeout=20) as r:
+            t = r.read().decode("utf-8")
+            return json.loads(t) if t.strip() else None
+
+    def estado(self):
+        rob = []
+        for r in self.c.robots:
+            if r.libre: continue
+            rob.append({"id": r.cfg.get("id"), "nombre": r.nombre, "estado": r.estado(), "pausado": r.pausado,
+                        "horario": r.cfg.get("horario", "siempre"), "forzado": bool(r.forzado == ahora().date()),
+                        "ultima_ok": iso(r.ultima_ok), "ok_hoy": r.ok_hoy, "fallos_hoy": r.fallos_hoy,
+                        "alerta": r.alerta, "mensaje": (r.ultimo_msg or "")[:160]})
+        return {"equipo": self.c.equipo, "version": VERSION, "robots": rob, "despertar": self.c.despertar,
+                "actualizado": iso(ahora())}
+
+    def ciclo(self):
+        self.pedir("POST", "/rest/v1/central_estado?on_conflict=equipo", self.estado(),
+                   {"Prefer": "resolution=merge-duplicates,return=minimal"})
+        while self.hechas:
+            oid, res = self.hechas.popleft()
+            self.pedir("PATCH", f"/rest/v1/central_ordenes?id=eq.{oid}", {"atendida": iso(ahora()), "resultado": res},
+                       {"Prefer": "return=minimal"})
+        nuevas = self.pedir("GET", "/rest/v1/central_ordenes?atendida=is.null&order=id.asc&limit=5") or []
+        ya = {o["id"] for o in self.pendientes}
+        for o in nuevas:
+            if o["id"] not in ya:
+                self.pendientes.append(o)
+
+    def correr(self):
+        while not self.c.saliendo:
+            try:
+                self.ciclo(); self.ultimo_ok = ahora(); self.error = ""
+            except Exception as e:
+                self.error = str(e)[:80]
+            for _ in range(REMOTO_SEG * 4):
+                if self.c.saliendo or self.hechas: break
+                time.sleep(0.25)
+        try:
+            e = self.estado(); e["robots"] = [dict(x, estado="central cerrada") for x in e["robots"]]
+            self.pedir("POST", "/rest/v1/central_estado?on_conflict=equipo", e,
+                {"Prefer": "resolution=merge-duplicates,return=minimal"})
+        except Exception:
+            pass
+
+    def aplicar(self):
+        """Se llama desde el ciclo principal (así no choca con las teclas)."""
+        while self.pendientes:
+            o = self.pendientes.popleft()
+            quien = (o.get("pedido_por") or "la app").split("@")[0]
+            r = next((x for x in self.c.robots if x.cfg.get("id") == o.get("robot") and not x.libre), None)
+            if not r:
+                self.hechas.append((o["id"], "No hay un robot con ese nombre en este PC")); continue
+            orden = o.get("orden")
+            if orden == "encender":
+                r.pausado = False; r.forzado = ahora().date(); r.alerta = ""
+                if r.continuo and not r.vivo(): r.reinicio_en = None; r.arrancar()
+                res = "Encendido" + ("" if en_horario(r.cfg.get("horario")) else " (fuera de horario: queda prendido hasta medianoche)")
+            elif orden == "pausar":
+                r.pausado = True; r.forzado = None; r.detener(f"Pausado desde el celular ({quien})"); res = "Pausado"
+            elif orden == "leer_ahora":
+                r.forzado = ahora().date() if not en_horario(r.cfg.get("horario")) else r.forzado
+                r.ejecutar_ahora(); res = "Leyendo ahora"
+            elif orden == "reiniciar":
+                r.reiniciar(); res = "Reiniciado"
+            elif orden == "horario":
+                h = normalizar_horario(o.get("valor") or "")
+                if h:
+                    r.cfg["horario"] = h; guardar_config(self.c.conf); res = f"Horario guardado: {h}"
+                else:
+                    res = "No entendí ese horario: no se cambió nada"
+            else:
+                res = "Orden desconocida"
+            r.anotar(f"Desde el celular ({quien}): {res}", "info")
+            self.c.decir(f"Orden desde el celular: {res}", 8); self.c.guardar()
+            self.hechas.append((o["id"], res))
+
+
+# ---------------------------------------------------------------- despertar solo (Windows)
+def configurar_despertar(carpeta=None):
+    """Sin suspensión con el cargador puesto, tapa cerrada = no hacer nada, temporizadores de activación permitidos
+    y una tarea de Windows que despierta el PC a HORA_DESPERTAR y abre la Central si estaba cerrada.
+    Devuelve un texto corto con lo que quedó (se ve en la app)."""
+    if not ES_WIN:
+        return "solo en Windows"
+    carpeta = carpeta or CARPETA
+    malos = []
+    for args in (["/change", "standby-timeout-ac", "0"], ["/change", "hibernate-timeout-ac", "0"],
+                 ["/setacvalueindex", "SCHEME_CURRENT", "SUB_BUTTONS", "LIDACTION", "0"],
+                 ["/setacvalueindex", "SCHEME_CURRENT", "SUB_SLEEP", "RTCWAKE", "1"],
+                 ["/setactive", "SCHEME_CURRENT"]):
+        p = subprocess.run(["powercfg"] + args, capture_output=True, text=True, creationflags=SIN_VENTANA)
+        if p.returncode != 0: malos.append(args[1] if args[0] == "/change" else args[-2] if len(args) > 2 else "activar")
+    exe = python_exe(); pyw = os.path.join(os.path.dirname(exe), "pythonw.exe")
+    if not os.path.exists(pyw): pyw = exe
+    usuario = (os.environ.get("USERDOMAIN", "") + "\\" + os.environ.get("USERNAME", "")).strip("\\")
+    hoy = ahora().date().isoformat()
+    esc = lambda x: x.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
+    xml = f"""<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>Despierta el PC a las {HORA_DESPERTAR} para que la Central de robots CIC lea desde temprano. Si la Central está cerrada, la abre.</Description></RegistrationInfo>
+  <Triggers><CalendarTrigger><StartBoundary>{hoy}T{HORA_DESPERTAR}:00</StartBoundary><Enabled>true</Enabled><ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay></CalendarTrigger></Triggers>
+  <Principals><Principal id="Author"><UserId>{esc(usuario)}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
+  <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><StartWhenAvailable>true</StartWhenAvailable><WakeToRun>true</WakeToRun><ExecutionTimeLimit>PT10M</ExecutionTimeLimit><Enabled>true</Enabled></Settings>
+  <Actions Context="Author"><Exec><Command>{esc(pyw)}</Command><Arguments>"{esc(os.path.join(carpeta, 'central.py'))}" --despertar</Arguments><WorkingDirectory>{esc(carpeta)}</WorkingDirectory></Exec></Actions>
+</Task>
+"""
+    ruta = os.path.join(carpeta, "logs", "tarea_despertar.xml"); os.makedirs(os.path.dirname(ruta), exist_ok=True)
+    with open(ruta, "w", encoding="utf-16") as f:
+        f.write(xml)
+    p = subprocess.run(["schtasks", "/Create", "/TN", TAREA_DESPERTAR, "/XML", ruta, "/F"], capture_output=True, text=True,
+                       creationflags=SIN_VENTANA)
+    tarea = p.returncode == 0
+    if not tarea: escribir_log(f"No se pudo crear la tarea {TAREA_DESPERTAR}: {(p.stdout or '') + (p.stderr or '')}".strip())
+    txt = (f"despierta {HORA_DESPERTAR}" if tarea else "SIN tarea de despertar") + \
+          (" · sin suspensión con cargador" if not malos else f" · energía sin cambiar ({', '.join(malos)}): requiere administrador")
+    escribir_log("Despertar solo: " + txt)
+    return txt
+
+
+def despertar():
+    """Lo corre la tarea de Windows al despertar el PC: si la Central no está abierta, la abre."""
+    try:
+        with open(CANDADO) as f:
+            if pid_vivo(int(f.read().strip() or 0)):
+                escribir_log("Despertar: la Central ya estaba abierta"); return 0
+    except (OSError, ValueError):
+        pass
+    escribir_log("Despertar: la Central estaba cerrada, se abre")
+    subprocess.Popen(["cmd", "/c", "start", "", os.path.join(CARPETA, "CENTRAL DE ROBOTS.bat")], cwd=CARPETA,
+                     creationflags=SIN_VENTANA)
+    return 0
+
+
+def asegurar_despertar(central):
+    archivo = os.path.join(CARPETA, "despertar.json")
+    try:
+        with open(archivo, encoding="utf-8") as f:
+            d = json.load(f)
+        if d.get("ver") == DESPERTAR_VER and d.get("carpeta") == CARPETA and d.get("hora") == HORA_DESPERTAR:
+            central.despertar = d.get("texto", ""); return
+    except (OSError, ValueError):
+        pass
+    try:
+        txt = configurar_despertar()
+    except Exception as e:
+        txt = f"error al configurar: {str(e)[:60]}"
+    central.despertar = txt
+    central.registro.append((ahora(), "info", "CENTRAL", "Despertar solo: " + txt))
+    if "SIN tarea" not in txt and "error" not in txt:
+        try:
+            with open(archivo, "w", encoding="utf-8") as f:
+                json.dump({"ver": DESPERTAR_VER, "carpeta": CARPETA, "hora": HORA_DESPERTAR, "texto": txt}, f)
+        except OSError:
+            pass
+
+
 # ---------------------------------------------------------------- la central
 class Central:
     def __init__(self):
@@ -670,6 +876,8 @@ class Central:
         except (OSError, ValueError):
             pass
         self.equipo = os.environ.get("COMPUTERNAME") or socket.gethostname()
+        self.despertar = ""
+        self.remoto = Remoto(self)
 
     def guardar(self):
         try:
@@ -730,7 +938,9 @@ class Central:
         n = ahora()
         der.append(f"  {dias[n.weekday()]} {n.day} {meses[n.month-1]}  ", style=GR); der.append(f"{n:%H:%M:%S} ", style=f"bold {TXT}")
         t.add_row(Text.assemble((" ◆ CIC ", f"bold white on {AZ2}"), ("  CENTRAL DE ROBOTS", f"bold {TXT}"),
-                                (f"   {conf} configurado{'s' if conf != 1 else ''} · {self.equipo} · v{VERSION}", GR)), der)
+                                (f"   {conf} configurado{'s' if conf != 1 else ''} · {self.equipo} · v{VERSION}", GR),
+                                *([("  · celular conectado", VER)] if self.remoto.ultimo_ok and (n - self.remoto.ultimo_ok).total_seconds() < 90
+                                  else [("  · celular sin conexión", AMB)] if self.remoto.activo else [])), der)
         return Panel(t, style=f"on {NAV}", border_style=AZ2, box=box.HEAVY_HEAD)
 
     def hub(self, ancho, alto):
@@ -1056,10 +1266,16 @@ class Central:
         escribir_log("Central de robots abierta")
         for r in self.robots:
             if not r.libre and not r.pausado and r.continuo: r.arrancar()
+        self.en_hilo(lambda: asegurar_despertar(self))
+        if self.remoto.activo:
+            self.en_hilo(self.remoto.correr)
+        else:
+            self.registro.append((ahora(), "falla", "CENTRAL", "Sin .env de Supabase: no se puede manejar desde el celular"))
         ultimo_guardado = 0; self.inicio_teclas = time.time(); self.ult_revision = time.time() - REVISAR_ACTUALIZACION_SEG + 15
         try:
             with Live(console=consola, screen=True, auto_refresh=False, redirect_stdout=False) as live:
                 while not self.saliendo:
+                    self.remoto.aplicar()
                     for r in self.robots: r.vigilar()
                     k = leer()
                     while k:
@@ -1086,12 +1302,17 @@ class Central:
         finally:
             self.saliendo = True
             for r in self.robots: r.detener("Central cerrada")
+            time.sleep(1.5 if self.remoto.activo else 0)
             self.guardar(); escribir_log("Central de robots cerrada")
             if not ES_WIN:
                 termios.tcsetattr(fd, termios.TCSADRAIN, viejo)
 
 
 def main():
+    if "--despertar" in sys.argv:
+        return despertar()
+    if "--configurar-despertar" in sys.argv:
+        print(configurar_despertar()); return 0
     if ES_WIN:
         os.system("title CIC - Central de robots")
     if not tomar_candado():
