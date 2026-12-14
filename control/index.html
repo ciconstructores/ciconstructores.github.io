@@ -83,7 +83,7 @@
     gua: { nombre: 'Guanentá', mun: 'GUANENTA', zonas: ['gua1', 'gua2'], centros: [[6.555, -73.134], [6.468, -73.260]] },
     flo: { nombre: 'Floridablanca', mun: 'FLORIDABLANCA', zonas: [], centros: [[7.064, -73.090]] },
   };
-  const DIAS = 14, RADIO = 25, HUECO = 900, PIE = 2.2, PREC = 150, MARGEN = 300;
+  const DIAS = 14, RADIO = 25, HUECO = 900, PIE = 2.2, PREC = 50, MARGEN = 300, CENTRO_MAX = 40000;   // CENTRO_MAX: a más de 40 km de todo centro no es de ninguna zona
   const CERCA_REP = 100, VENTANA_REP = 15 * 60;    // un reporte "tiene GPS" si hay una lectura a ≤ 100 m y ± 15 min
   const DESFASE = 5 * 3600, INICIO_2026 = '2026-12-11';
   const TIPO = { POLI: 'Poliválvula', ANOM: 'Anomalía', FCM: 'Fuga en C.M.', FRED: 'Fuga en red' };
@@ -149,7 +149,7 @@
   const horaTxt = ep => new Date(ep * 1000).toLocaleTimeString('es-CO', { hour: 'numeric', minute: '2-digit', timeZone: 'America/Bogota' });
   const rad = x => x * Math.PI / 180;
   const dist = (a, b) => { const dLa = rad(b[0] - a[0]), dLo = rad(b[1] - a[1]); const h = Math.sin(dLa / 2) ** 2 + Math.cos(rad(a[0])) * Math.cos(rad(b[0])) * Math.sin(dLo / 2) ** 2; return 2 * 6371000 * Math.asin(Math.sqrt(h)); };
-  const centroDe = (lat, lon) => Object.entries(CENTROS).reduce((m, [k, c]) => { const d = Math.min(...c.centros.map(x => dist([lat, lon], x))); return d < m[1] ? [k, d] : m; }, [null, Infinity])[0];
+  const centroDe = (lat, lon) => { const m = Object.entries(CENTROS).reduce((m, [k, c]) => { const d = Math.min(...c.centros.map(x => dist([lat, lon], x))); return d < m[1] ? [k, d] : m; }, [null, Infinity]); return m[1] <= CENTRO_MAX ? m[0] : null; };
   const munCentro = m => { const u = String(m || '').toUpperCase(); return Object.keys(CENTROS).find(k => u.includes(CENTROS[k].mun.slice(0, 4))) || null; };
 
   /* ===== Red ===== */
@@ -161,7 +161,7 @@
     const tr = j.tramos.map((t, i) => {
       const pts = []; for (let k = 3; k < t.length; k += 2) pts.push([t[k], t[k + 1]]);
       const m = pts[Math.floor(pts.length / 2)], a = pts[Math.floor((pts.length - 1) / 2)];
-      const x = { i, m: t[2], va: t[1] !== 1, medio: P((m[0] + a[0]) / 2, (m[1] + a[1]) / 2) };
+      const x = { i, m: t[2], va: t[1] !== 1, pts, medio: P((m[0] + a[0]) / 2, (m[1] + a[1]) / 2) };
       const k = Math.floor(x.medio[0] / C) + ',' + Math.floor(x.medio[1] / C); (rej.get(k) || rej.set(k, []).get(k)).push(x);
       return x;
     });
@@ -181,6 +181,43 @@
   }
   const dentro = (R, p) => p[0] >= R.caja[0] && p[0] <= R.caja[2] && p[1] >= R.caja[1] && p[1] <= R.caja[3];
 
+  /* ===== Regla de recorrido (igual en mapa, Recorridos, Control e Informes) =====
+     Un tramo cuenta si el técnico caminó A LO LARGO de él: al menos el 60 % del tramo queda a 20 m o menos del trazo
+     (muestras cada 5 m). Así no cuentan las calles paralelas que solo quedan cerca. Lecturas con error > 50 m no se usan. */
+  const LARGO_RADIO = 20, LARGO_FRACCION = 0.6, LARGO_PASO = 5, PRECISION_UTIL = 50;
+  function muestrasRed(R, pts, P, usar) {   // pts(i) → [[lat,lon]…]; usar(i) → si el tramo entra
+    if (R._mu) return R._mu;
+    const C = 25, rej = new Map(), tot = [];
+    R.tr.forEach((t, i) => {
+      if (usar && !usar(i)) return;
+      const xy = pts(i).map(p => P(p[0], p[1])); let n = 0;
+      for (let k = 1; k < xy.length; k++) {
+        const a = xy[k - 1], b = xy[k], L = Math.hypot(b[0] - a[0], b[1] - a[1]), m = Math.max(1, Math.round(L / LARGO_PASO));
+        for (let j = 0; j < m; j++) { const p = [a[0] + (b[0] - a[0]) * j / m, a[1] + (b[1] - a[1]) * j / m];
+          const key = Math.floor(p[0] / C) + ',' + Math.floor(p[1] / C); (rej.get(key) || rej.set(key, []).get(key)).push([i, n++, p]); }
+      }
+      if (xy.length) { const p = xy[xy.length - 1], key = Math.floor(p[0] / C) + ',' + Math.floor(p[1] / C); (rej.get(key) || rej.set(key, []).get(key)).push([i, n++, p]); }
+      tot[i] = Math.max(1, n);
+    });
+    return (R._mu = { C, rej, tot });
+  }
+  function cubrirLargo(M, segs) {   // segs: [[a, b], …] en metros locales → Set de tramos recorridos
+    const vistos = new Map(), C = M.C;
+    segs.forEach(([a, b]) => {
+      const dx = b[0] - a[0], dy = b[1] - a[1], L2 = dx * dx + dy * dy;
+      for (let x = Math.floor((Math.min(a[0], b[0]) - LARGO_RADIO) / C); x <= Math.floor((Math.max(a[0], b[0]) + LARGO_RADIO) / C); x++)
+        for (let y = Math.floor((Math.min(a[1], b[1]) - LARGO_RADIO) / C); y <= Math.floor((Math.max(a[1], b[1]) + LARGO_RADIO) / C); y++) {
+          const l = M.rej.get(x + ',' + y); if (!l) continue;
+          for (const [i, n, p] of l) {
+            let f = L2 ? ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / L2 : 0; f = Math.max(0, Math.min(1, f));
+            if (Math.hypot(p[0] - a[0] - f * dx, p[1] - a[1] - f * dy) <= LARGO_RADIO) (vistos.get(i) || vistos.set(i, new Set()).get(i)).add(n);
+          }
+        }
+    });
+    const out = new Set(); vistos.forEach((s, i) => { if (s.size / M.tot[i] >= LARGO_FRACCION) out.add(i); });
+    return out;
+  }
+
   /* ===== Analizar un día de un centro ===== */
   function analizar(dia, centro, resp, reportes, redes) {
     const C = CENTROS[centro];
@@ -192,8 +229,8 @@
       const u = t.r[t.r.length - 1]; if (!u || ep > u[0]) t.r.push([ep, lat, lon]);
     });
     // red recorrida (toda la red del centro, solo caminando) y avance 2026
-    const cub = {}; let gpsM = 0, seg = 0;
-    redes.forEach(R => cub[R.clave] = new Set());
+    const cub = {}, segs = {}; let gpsM = 0, seg = 0;
+    redes.forEach(R => { cub[R.clave] = new Set(); segs[R.clave] = []; });
     porTec.forEach(t => {
       const R0 = t.r;
       for (let k = 1; k < R0.length; k++) {
@@ -201,9 +238,10 @@
         const dm = dist([a[1], a[2]], [b[1], b[2]]); seg += dt;
         if (dm / dt > PIE) continue;
         gpsM += dm;
-        redes.forEach(R => { const p = R.P(a[1], a[2]), q = R.P(b[1], b[2]); if (dentro(R, p) || dentro(R, q)) cubrir(R, p, q, cub[R.clave]); });
+        redes.forEach(R => { const p = R.P(a[1], a[2]), q = R.P(b[1], b[2]); if (dentro(R, p) || dentro(R, q)) segs[R.clave].push([p, q]); });
       }
     });
+    redes.forEach(R => { cub[R.clave] = cubrirLargo(muestrasRed(R, i => R.tr[i].pts, R.P), segs[R.clave]); });
     const redM = redes.reduce((s, R) => s + [...cub[R.clave]].reduce((a, i) => a + R.tr[i].m, 0), 0);
     // lecturas
     const todas = [...porTec.values()].flatMap(t => t.r).sort((a, b) => a[0] - b[0]);
@@ -217,7 +255,11 @@
       if (r.lat == null || !r.hora) { sinGps.push({ r, motivo: 'sin coordenadas u hora' }); return; }
       const t0 = Date.parse(r.hora) / 1000;
       const cerca = todas.filter(p => Math.abs(p[0] - t0) <= VENTANA_REP);
-      if (!cerca.length) { sinGps.push({ r, motivo: 'no había GPS a esa hora' }); return; }
+      if (!cerca.length) {
+        const antes = todas.length && t0 < todas[0][0], despues = todas.length && t0 > todas[todas.length - 1][0];
+        sinGps.push({ r, leve: antes || despues, motivo: antes ? `el GPS empezó después (a las ${horaTxt(todas[0][0])})` : despues ? `el GPS ya se había apagado (última ubicación ${horaTxt(todas[todas.length - 1][0])})` : 'no había GPS a esa hora' });
+        return;
+      }
       const d = Math.min(...cerca.map(p => dist([p[1], p[2]], [r.lat, r.lon])));
       (d <= CERCA_REP ? conGps : sinGps).push(d <= CERCA_REP ? r : { r, motivo: `el GPS estaba a ${Math.round(d)} m` });
     });
@@ -258,8 +300,10 @@
     // Reportes vs GPS
     const nr = a.rep.length;
     if (!nr) ev.rep = ['gris', 'Sin reportes', 'No hay válvulas, anomalías ni fugas'];
-    else { const p = a.conGps.length / nr; ev.rep = [p === 1 ? 'ok' : p >= .5 ? 'med' : 'mal', `${a.conGps.length} de ${nr}`, 'reportes con GPS cerca a esa hora'];
-      a.sinGps.forEach(x => avisos.push([p >= .5 ? 'med' : 'mal', `${TIPO[x.r.tipo] || x.r.tipo} <b>${esc(x.r.codigo || '')}</b>${x.r.hora ? ' de las ' + horaTxt(Date.parse(x.r.hora) / 1000) : ''}${x.r.direccion ? ' (' + esc(x.r.direccion) + ')' : ''}: ${esc(x.motivo)}.`])); }
+    else { const graves = a.sinGps.filter(x => !x.leve).length, p = (nr - graves) / nr;
+      ev.rep = [!a.sinGps.length ? 'ok' : p >= .8 ? 'med' : 'mal', `${a.conGps.length} de ${nr}`, 'reportes con GPS cerca a esa hora'];
+      if (a.sinGps.some(x => x.leve)) avisos.push(['med', `El técnico empezó a reportar a las ${horaTxt(Math.min(...a.rep.filter(r => r.hora).map(r => Date.parse(r.hora) / 1000)))} pero el GPS empezó a las ${a.primera ? horaTxt(a.primera) : "—"}: revisa que el portátil del robot esté prendido desde temprano y que el técnico comparta la ubicación desde que sale.`]);
+      a.sinGps.filter(x => !x.leve).forEach(x => avisos.push([p >= .8 ? 'med' : 'mal', `${TIPO[x.r.tipo] || x.r.tipo} <b>${esc(x.r.codigo || '')}</b>${x.r.hora ? ' de las ' + horaTxt(Date.parse(x.r.hora) / 1000) : ''}${x.r.direccion ? ' (' + esc(x.r.direccion) + ')' : ''}: ${esc(x.motivo)}.`])); }
     // Metros
     if (!tieneRed) ev.metros = ['gris', 'Sin plano', 'No tenemos la red de esta zona'];
     else if (a.repM == null) ev.metros = esHoy ? ['gris', `${nf(a.redM / 1000)} km GPS`, 'Falta Fin de jornada para comparar'] : trabajo ? ['mal', `${nf(a.redM / 1000)} km GPS`, 'No se reportó Fin de jornada'] : ['gris', '—', ''];
@@ -336,7 +380,7 @@
           return `<tr class="${x.dia === st.dia ? 'hoy' : ''}"><td>${fDia(x.dia)}</td><td class="n">${x.seg ? nf(x.seg / 3600) : '—'}</td><td class="n">${tieneRed && x.lecturas ? nf(x.redM / 1000, 2) : '—'}</td><td class="n">${x.repM != null ? nf(x.repM / 1000, 2) : '—'}</td>
             <td class="n">${dif != null && x.lecturas ? (dif >= 0 ? '+' : '') + nf(dif * 100, 0) + ' %' : '—'}</td><td class="n">${x.rep.length || '—'}</td><td class="n">${x.rep.length ? x.conGps.length : '—'}</td>
             <td><span class="chip ${NIV[e.peor][1]}">${{ ok: 'Bien', med: 'Revisar', mal: 'Problema', gris: 'Sin trabajo', pre: 'Sin GPS (antes)' }[e.peor]}</span></td></tr>`; }).join('')}</tbody></table></div>
-        ${filas.length ? '' : '<p>No hubo trabajo en estos días.</p>'}<p class="pie">«Red por GPS»: tubería por donde pasó el técnico caminando (tramo a ≤ 25 m del trazo; en moto no cuenta). «Reportado»: Fin de jornada menos la red de acometida.
+        ${filas.length ? '' : '<p>No hubo trabajo en estos días.</p>'}<p class="pie">«Red por GPS»: tubería que el técnico recorrió caminando a lo largo (al menos el 60 % del tramo a ≤ 20 m del trazo; en moto no cuenta; se ignoran lecturas con error mayor a 50 m). «Reportado»: Fin de jornada menos la red de acometida.
           «Con GPS»: reportes con una ubicación del técnico a ≤ 100 m y ± 15 min. Los días antes de que el técnico compartiera la ubicación solo muestran lo reportado. ${sinc != null ? `Reportes copiados de la hoja hace ${sinc} min.` : ''}</p></div>`;
     $('main').hidden = false;
   }
