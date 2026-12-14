@@ -332,8 +332,24 @@
         if (!renovando) sincronizar();
         if (!s) throw new SinSesion();
         if (forzar || Date.now() > s.vence - 60000) {
-          renovando ||= pedirToken('refresh_token', { refresh_token: s.renovar })
-            .catch(e => { if (e.status >= 400 && e.status < 500 && e.status !== 429) { guardar(null); throw new SinSesion(); } throw e; })
+          // las pestañas de la app (iframes) comparten la sesión: solo una renueva a la vez (Web Locks) y las demás usan
+          // el token nuevo que quedó guardado, así no se gastan el mismo refresh_token y nadie queda sacado de la sesión
+          const viejo = s.token;
+          const hacer = async () => {
+            const d = leer();
+            if (d && d.token !== viejo && d.vence > Date.now() + 60000) { s = d; return; }
+            const usado = (d || s).renovar;
+            try { await pedirToken('refresh_token', { refresh_token: usado }); }
+            catch (e) {
+              if (e.status >= 400 && e.status < 500 && e.status !== 429) {
+                const n = leer();
+                if (n && n.renovar !== usado && n.vence > Date.now()) { s = n; return; }   // otra pestaña ya renovó
+                guardar(null); throw new SinSesion();
+              }
+              throw e;
+            }
+          };
+          renovando ||= (navigator.locks ? navigator.locks.request('cic-sesion-renovar', hacer) : hacer())
             .finally(() => { renovando = null; });
           await renovando;
         }
