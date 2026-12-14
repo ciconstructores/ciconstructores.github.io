@@ -51,7 +51,16 @@
   .barra{height:10px;background:#EEF1F4;border-radius:5px;overflow:hidden;margin:6px 0 2px}.barra i{display:block;height:100%;background:#1E9E46}
   .estado{padding:10px 16px;color:#5B6E80}.estado.err{color:#B3261E;font-weight:600}
   .pie{color:#5B6E80;font-size:12px;margin-top:8px}
-  @media (max-width:640px){.bar h1 small{display:none}main{padding:10px}.tabla{overflow-x:auto}}
+  .robot{max-width:1180px;margin:12px auto 0;padding:0 16px}
+  .robot .panel{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;margin:0;border-left:6px solid #B7C1CA}
+  .robot .panel.ok{border-left-color:#1E9E46}.robot .panel.med{border-left-color:#F2A900}.robot .panel.mal{border-left-color:#D93025}
+  .robot .txt{flex:1 1 280px}.robot .txt b{font-size:15px}.robot .txt div{color:#5B6E80;font-size:12.5px}
+  .robot .acc{display:flex;flex-wrap:wrap;gap:8px}
+  .robot .btn.prim{background:#1E9E46;color:#fff}.robot .btn.alto{background:#FDE7E5;color:#A3261C}
+  .robot .btn[disabled]{opacity:.5;cursor:default}
+  .robot details{flex-basis:100%;font-size:12.5px;color:#5B6E80}
+  .robot details input{padding:6px 8px;border:1px solid #B9C8D6;border-radius:8px;min-width:220px}
+  @media (max-width:640px){.robot{padding:0 10px}.robot .acc .btn{flex:1 1 40%;min-height:44px}.bar h1 small{display:none}main{padding:10px}.tabla{overflow-x:auto}}
 </style>
 </head>
 <body>
@@ -61,6 +70,7 @@
   <input type="date" id="dia" aria-label="Día">
   <button class="btn" id="actualizar" type="button">Actualizar</button>
 </div>
+<section class="robot" id="robot" hidden aria-label="Robot de ubicación"></section>
 <div class="estado" id="estado" role="status" aria-live="polite">Cargando…</div>
 <main id="main" hidden></main>
 
@@ -133,7 +143,7 @@
   const dlg = document.getElementById('entrar'), fEnt = document.getElementById('entrar-form');
   fEnt.addEventListener('submit', async e => {
     e.preventDefault();
-    try { await Sesion.entrar(fEnt.elements.email.value.trim(), fEnt.elements.clave.value); dlg.close(); cargar(); }
+    try { await Sesion.entrar(fEnt.elements.email.value.trim(), fEnt.elements.clave.value); dlg.close(); cargar(); cargarRobot(); }
     catch (err) { const p = fEnt.querySelector('.err'); p.textContent = err.status === 400 ? 'El correo o la contraseña no son correctos.' : 'No se pudo entrar.'; p.hidden = false; }
   });
 
@@ -385,6 +395,54 @@
     $('main').hidden = false;
   }
 
+
+  /* ===== Robot de ubicación: estado del portátil y órdenes desde el celular ===== */
+  const ROBOT = { ordenando: null, panel: null };
+  const hace = iso => { if (!iso) return '—'; const m = Math.round((Date.now() - Date.parse(iso)) / 60000);
+    return m < 1 ? 'hace menos de 1 min' : m < 60 ? `hace ${m} min` : m < 1440 ? `hace ${Math.floor(m / 60)} h ${m % 60} min` : `hace ${Math.floor(m / 1440)} días`; };
+  const horaIso = iso => new Date(iso).toLocaleTimeString('es-CO', { hour: 'numeric', minute: '2-digit', timeZone: 'America/Bogota' });
+  const ESTADO_ROBOT = { trabajando: ['ok', 'Leyendo'], iniciando: ['ok', 'Arrancando'], ejecutando: ['ok', 'Leyendo'], esperando: ['ok', 'Esperando'],
+    'con alerta': ['med', 'Con alerta'], detenido: ['med', 'Detenido, se vuelve a abrir solo'], pausado: ['mal', 'Pausado'],
+    'fuera de horario': ['gris', 'Fuera de horario'], 'central cerrada': ['mal', 'Central cerrada'] };
+  function pintarRobot() {
+    const P = ROBOT.panel; if (!P) return;
+    const eq = P.equipos[0], o = P.ordenes.find(x => x.robot === 'ubicacion'), pend = o && !o.atendida;
+    const r = eq && (eq.robots || []).find(x => x.id === 'ubicacion');
+    const latido = eq ? (Date.now() - Date.parse(eq.actualizado)) / 1000 : Infinity, conectado = latido < 90;
+    let niv, titulo, det;
+    if (!eq || !r) { niv = 'gris'; titulo = 'Robot de ubicación: todavía no se ha conectado'; det = 'Cuando la Central del portátil se actualice (sola, en unos minutos), aquí verás su estado y podrás manejarla.'; }
+    else if (!conectado) { niv = 'mal'; titulo = 'Portátil sin conexión'; det = `No responde desde las ${horaIso(eq.actualizado)} (${hace(eq.actualizado)}). Está apagado, dormido, sin internet o la Central está cerrada. Los botones funcionan cuando vuelva a conectarse.`; }
+    else { const [n, t] = ESTADO_ROBOT[r.estado] || ['gris', r.estado]; niv = n === 'gris' ? 'med' : n;
+      titulo = `Robot de ubicación: ${t}` + (r.forzado ? ' (encendido desde el celular)' : '');
+      det = `Última lectura buena ${hace(r.ultima_ok)} · ${r.ok_hoy} lecturas hoy` + (r.fallos_hoy ? ` · ${r.fallos_hoy} con error` : '') + ` · horario: ${esc(r.horario === 'siempre' ? 'todo el día' : r.horario)}` + (r.alerta ? `<br>⚠️ ${esc(r.alerta)}` : ''); }
+    const equipo = eq ? `Portátil ${esc(eq.equipo)} · ${conectado ? 'conectado' : 'última conexión'} ${hace(eq.actualizado)}` + (eq.despertar ? ` · ${esc(eq.despertar)}` : '') : '';
+    const ord = o ? (pend ? `⏳ Orden «${esc(nombreOrden(o))}» enviada ${hace(o.creado)}: esperando al portátil…` : `Última orden: «${esc(nombreOrden(o))}» ${hace(o.creado)} → ${esc(o.resultado || 'hecha')}`) : '';
+    const pausado = r && (r.pausado || r.estado === 'fuera de horario'), bloq = !!ROBOT.ordenando;
+    $('robot').innerHTML = `<div class="panel ${niv}"><div class="txt"><b>🤖 ${titulo}</b><div>${det}</div>${equipo ? `<div>${equipo}</div>` : ''}${ord ? `<div>${ord}</div>` : ''}</div>
+      <div class="acc">${pausado || !r ? `<button class="btn prim" data-o="encender" type="button" ${bloq ? 'disabled' : ''}>▶ Encender</button>` : `<button class="btn alto" data-o="pausar" type="button" ${bloq ? 'disabled' : ''}>⏸ Pausar</button>`}
+        <button class="btn" data-o="leer_ahora" type="button" ${bloq ? 'disabled' : ''}>⟳ Leer ahora</button><button class="btn" data-o="reiniciar" type="button" ${bloq ? 'disabled' : ''}>Reiniciar</button></div>
+      <details><summary>Cambiar horario del robot</summary><p>Fuera de este horario el robot no lee. Ejemplos: <i>lunes a sabado de 6 a 19</i>, <i>L-S 06:00-19:00</i> o <i>siempre</i>.</p>
+        <input id="robot-h" placeholder="lunes a sabado de 6 a 19" value="${esc(r && r.horario !== 'siempre' ? r.horario : '')}"> <button class="btn" data-o="horario" type="button" ${bloq ? 'disabled' : ''}>Guardar horario</button></details></div>`;
+    $('robot').hidden = false;
+  }
+  const nombreOrden = o => ({ encender: 'Encender', pausar: 'Pausar', leer_ahora: 'Leer ahora', reiniciar: 'Reiniciar', horario: 'Horario ' + (o.valor || '') }[o.orden] || o.orden);
+  async function cargarRobot() {
+    try { ROBOT.panel = await rpc('central_panel', {}); pintarRobot(); }
+    catch (e) { if (!(e instanceof SinSesion) && e.status !== 404) { $('robot').hidden = false; $('robot').innerHTML = `<div class="panel med"><div class="txt"><b>🤖 Robot de ubicación</b><div>No se pudo leer el estado: ${esc(e.message)}</div></div></div>`; } }
+  }
+  $('robot').addEventListener('click', async e => {
+    const b = e.target.closest('[data-o]'); if (!b || ROBOT.ordenando) return;
+    const orden = b.dataset.o, valor = orden === 'horario' ? $('robot-h').value.trim() : null;
+    if (orden === 'horario' && !valor) { $('robot-h').focus(); return; }
+    if (orden === 'pausar' && !confirm('¿Pausar el robot? No se guardará la ubicación de los técnicos hasta que lo vuelvas a encender.')) return;
+    ROBOT.ordenando = orden; pintarRobot();
+    try { await rpc('central_ordenar', { p_orden: orden, p_valor: valor }); await cargarRobot(); }
+    catch (err) { alert('No se pudo enviar la orden: ' + err.message); }
+    finally { ROBOT.ordenando = null; pintarRobot(); }
+  });
+  setInterval(() => { if (!document.hidden) cargarRobot(); }, 15000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) cargarRobot(); });
+
   /* ===== Controles ===== */
   function pintarCentros() {
     $('centros').innerHTML = Object.entries(CENTROS).map(([k, c]) => `<button type="button" data-c="${k}" aria-pressed="${st.centro === k}">${c.nombre}</button>`).join('');
@@ -395,7 +453,7 @@
   $('actualizar').addEventListener('click', () => cargar());
   setInterval(() => { if (st.dia === hoyCo() && !document.hidden) cargar(); }, 5 * 60 * 1000);
   const q = new URLSearchParams(location.search); if (CENTROS[q.get('centro')]) st.centro = q.get('centro');
-  pintarCentros(); cargar();
+  pintarCentros(); cargar(); cargarRobot();
 })();
 </script>
 </body>
