@@ -379,7 +379,7 @@
   /* ===== Ventana de inicio de sesión ===== */
   const dlg = document.getElementById('entrar'), formEntrar = document.getElementById('entrar-form');
   const errEntrar = dlg.querySelector('.entrar-error'), btnEntrar = dlg.querySelector('.entrar-btn');
-  function pedirSesion() { if (!DEMO && !dlg.open) { errEntrar.hidden = true; dlg.showModal(); } }
+  function pedirSesion() { if (window.top !== window) { try { parent.postMessage({ cic: 'sin-sesion' }, location.origin); } catch (e) {} return; } if (!DEMO && !dlg.open) { errEntrar.hidden = true; dlg.showModal(); } }
   dlg.querySelector('.entrar-ver').addEventListener('click', e => {
     const i = formEntrar.elements['current-password'], ver = i.type === 'password';
     i.type = ver ? 'text' : 'password';
@@ -901,6 +901,23 @@
     new Boton().addTo(map);
     map.on('moveend zoomend', revisar);
     map.whenReady(revisar);
+  }
+})();
+</script>
+<script>
+/* cuadro de inicio de sesión: botón para cerrarlo (✕, tocar afuera o Esc) y para ver la contraseña */
+(function () {
+  const d = document.getElementById('entrar'); if (!d) return;
+  const x = document.createElement('button'); x.type = 'button'; x.textContent = '✕'; x.setAttribute('aria-label', 'Cerrar');
+  x.style.cssText = 'position:absolute;top:6px;right:8px;border:0;background:none;font-size:22px;line-height:1;color:#5B6E80;cursor:pointer;padding:8px;min-width:44px;min-height:44px';
+  x.addEventListener('click', () => d.close()); d.appendChild(x);
+  d.addEventListener('click', e => { if (e.target === d) d.close(); });
+  const clave = d.querySelector('input[type=password]');
+  if (clave && !d.querySelector('.entrar-ver')) {
+    const l = document.createElement('label'); l.style.cssText = 'display:flex;gap:6px;align-items:center;font-size:13px;color:#5B6E80';
+    l.innerHTML = '<input type="checkbox"> Mostrar contraseña';
+    l.querySelector('input').addEventListener('change', e => { clave.type = e.target.checked ? 'text' : 'password'; });
+    clave.closest('label').after(l);
   }
 })();
 </script>
