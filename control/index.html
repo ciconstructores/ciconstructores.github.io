@@ -381,7 +381,7 @@
       pintar(res, avance, esHoy, redes.length > 0, repResp.sincronizado);
       $('estado').hidden = true;
     } catch (e) {
-      if (e instanceof SinSesion) { $('robot').hidden = true; $('estado').textContent = 'Inicia sesión para ver el control.'; if (!dlg.open) dlg.showModal(); }
+      if (e instanceof SinSesion) { $('robot').hidden = true; if (window.top !== window) { $('estado').textContent = 'Inicia sesión para ver el control.'; try { parent.postMessage({ cic: 'sin-sesion' }, location.origin); } catch (er) {} return; } $('estado').innerHTML = 'Inicia sesión para ver el control. <button class="btn" type="button" onclick="document.getElementById(\'entrar\').showModal()">Iniciar sesión</button>'; if (!dlg.open && !dlg.dataset.cerrado) dlg.showModal(); }
       else if (e.status === 404 && /reportes_periodo/.test(e.message)) { $('estado').className = 'estado err'; $('estado').textContent = 'Falta activar la copia de los reportes (Apps Script).'; }
       else { $('estado').className = 'estado err'; $('estado').textContent = 'No se pudo cargar: ' + e.message; }
     }
@@ -470,6 +470,24 @@
   setInterval(() => { if (st.dia === hoyCo() && !document.hidden) cargar(); }, 5 * 60 * 1000);
   const q = new URLSearchParams(location.search); if (CENTROS[q.get('centro')]) st.centro = q.get('centro');
   pintarCentros(); cargar(); cargarRobot();
+})();
+</script>
+<script>
+/* cuadro de inicio de sesión: botón para cerrarlo (✕, tocar afuera o Esc) y para ver la contraseña */
+(function () {
+  const d = document.getElementById('entrar'); if (!d) return;
+  const x = document.createElement('button'); x.type = 'button'; x.textContent = '✕'; x.setAttribute('aria-label', 'Cerrar');
+  x.style.cssText = 'position:absolute;top:6px;right:8px;border:0;background:none;font-size:22px;line-height:1;color:#5B6E80;cursor:pointer;padding:8px;min-width:44px;min-height:44px';
+  x.addEventListener('click', () => d.close()); d.appendChild(x);
+  d.addEventListener('close', () => { d.dataset.cerrado = '1'; });
+  d.addEventListener('click', e => { if (e.target === d) d.close(); });
+  const clave = d.querySelector('input[type=password]');
+  if (clave && !d.querySelector('.entrar-ver')) {
+    const l = document.createElement('label'); l.style.cssText = 'display:flex;gap:6px;align-items:center;font-size:13px;color:#5B6E80';
+    l.innerHTML = '<input type="checkbox"> Mostrar contraseña';
+    l.querySelector('input').addEventListener('change', e => { clave.type = e.target.checked ? 'text' : 'password'; });
+    clave.closest('label').after(l);
+  }
 })();
 </script>
 </body>
