@@ -293,8 +293,7 @@
     const jorn = reportes.filter(r => r.fecha === dia && r.tipo === 'JORN' && munCentro(r.municipio) === centro);
     let repM = null;
     if (jorn.length) repM = jorn.reduce((s, j) => {
-      const tot = +j.metros || 0, m = String(j.detalle || '').match(/red\s+acometida\s*:?\s*(\d+)/i);
-      return s + tot - (m ? +m[1] : 0);
+      return s + (+j.metros || 0);   // «Total recorrido» tal como lo reportan (sin restar nada)
     }, 0);
     return { dia, tecs: [...porTec.values()].map(t => t.nombre), lecturas: todas.length, ultima: todas.length ? todas[todas.length - 1][0] : null,
       primera: todas.length ? todas[0][0] : null, mediana, seg, gpsM, redM, cub, rep, conGps, sinGps, repM, jorn: jorn.length > 0 };
@@ -309,7 +308,7 @@
       ev.gps = ['gris', 'Aún sin GPS', 'El técnico todavía no compartía la ubicación'];
       ev.rep = ['gris', a.rep.length ? `${a.rep.length} reportes` : 'Sin reportes', 'Sin GPS para comparar'];
       ev.metros = ['gris', a.repM != null ? `${nf(a.repM / 1000)} km` : '—', a.repM != null ? 'reportados (sin GPS para comparar)' : ''];
-      ev.jorn = a.jorn ? ['ok', 'Reportado', a.repM != null ? `${nf(a.repM / 1000)} km de red` : ''] : ['gris', '—', ''];
+      ev.jorn = a.jorn ? ['ok', 'Reportado', a.repM != null ? `${nf(a.repM / 1000)} km recorridos` : ''] : ['gris', '—', ''];
       return { ev, avisos, peor: trabajo ? 'pre' : 'gris' };
     }
     // GPS
@@ -338,7 +337,7 @@
       ev.metros = [n, `${dif >= 0 ? '+' : ''}${nf(dif * 100, 0)} %`, `GPS ${nf(a.redM / 1000)} km · reportado ${nf(a.repM / 1000)} km`];
       if (n !== 'ok') avisos.push([n, `La red que marca el GPS (${nf(a.redM / 1000)} km) ${dif > 0 ? 'supera' : 'es menor que'} lo reportado en Fin de jornada (${nf(a.repM / 1000)} km) en ${nf(ad * 100, 0)} %.${dif > 0 ? ' Puede ser por calles por donde pasó sin revisar.' : ' Puede ser por ratos sin GPS.'}`]); }
     // Fin de jornada
-    ev.jorn = a.jorn ? ['ok', 'Reportado', a.repM != null ? `${nf(a.repM / 1000)} km de red` : ''] : esHoy ? ['gris', 'Pendiente', 'Se reporta al terminar el día'] : trabajo ? ['mal', 'Falta', 'No se reportó Fin de jornada'] : ['gris', '—', ''];
+    ev.jorn = a.jorn ? ['ok', 'Reportado', a.repM != null ? `${nf(a.repM / 1000)} km recorridos` : ''] : esHoy ? ['gris', 'Pendiente', 'Se reporta al terminar el día'] : trabajo ? ['mal', 'Falta', 'No se reportó Fin de jornada'] : ['gris', '—', ''];
     if (!a.jorn && !esHoy && trabajo) avisos.push(['mal', 'No se reportó Fin de jornada ese día.']);
     const peor = ['mal', 'med', 'ok'].find(n => Object.values(ev).some(e => e[0] === n)) || 'gris';
     return { ev, avisos, peor };
@@ -406,7 +405,7 @@
           return `<tr class="${x.dia === st.dia ? 'hoy' : ''}"><td>${fDia(x.dia)}</td><td class="n">${x.seg ? nf(x.seg / 3600) : '—'}</td><td class="n">${tieneRed && x.lecturas ? nf(x.redM / 1000, 2) : '—'}</td><td class="n">${x.repM != null ? nf(x.repM / 1000, 2) : '—'}</td>
             <td class="n">${dif != null && x.lecturas ? (dif >= 0 ? '+' : '') + nf(dif * 100, 0) + ' %' : '—'}</td><td class="n">${x.rep.length || '—'}</td><td class="n">${x.rep.length ? x.conGps.length : '—'}</td>
             <td><span class="chip ${NIV[e.peor][1]}">${{ ok: 'Bien', med: 'Revisar', mal: 'Problema', gris: 'Sin trabajo', pre: 'Sin GPS (antes)' }[e.peor]}</span></td></tr>`; }).join('')}</tbody></table></div>
-        ${filas.length ? '' : '<p>No hubo trabajo en estos días.</p>'}<p class="pie">«Red por GPS»: tubería que el técnico recorrió caminando a lo largo (al menos el 60 % del tramo a ≤ 20 m del trazo; en moto no cuenta; se ignoran lecturas con error mayor a 50 m). «Reportado»: Fin de jornada menos la red de acometida.
+        ${filas.length ? '' : '<p>No hubo trabajo en estos días.</p>'}<p class="pie">«Red por GPS»: tubería que el técnico recorrió caminando a lo largo (al menos el 60 % del tramo a ≤ 20 m del trazo; en moto no cuenta; se ignoran lecturas con error mayor a 50 m). «Reportado»: Total recorrido del Fin de jornada, tal como lo reportan.
           «Con GPS»: reportes con una ubicación del técnico a ≤ 100 m y ± 15 min. Los días antes de que el técnico compartiera la ubicación solo muestran lo reportado. ${sinc != null ? `Reportes copiados de la hoja hace ${sinc} min.` : ''}</p></div>`;
     $('main').hidden = false;
   }
