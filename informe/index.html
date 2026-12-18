@@ -404,21 +404,38 @@
       const fz = $('fFrente').value, zonasSel = CENTROS[centro].zonas.filter(z => !fz || z.endsWith(fz));
       const redes = await Promise.all(zonasSel.map(fuenteRed));
       const inf = await fuenteInf();   // días sin GPS: estimado con el «Fin de jornada» (para el avance nuevo)
-      const porDia = new Map(); let hechos = 0;
+      const crudo = new Map(); let hechos = 0;
       const pintarAvance = () => estado(`Leyendo el GPS de los técnicos: ${hechos} de ${dias.length} días…<div class="barra"><i style="width:${hechos / dias.length * 100}%"></i></div>`);
       pintarAvance();
       const cola = dias.slice();
       await Promise.all([0, 1, 2].map(async () => {
-        while (cola.length) { const d = cola.shift(); porDia.set(d, analizarDia(await fuenteDia(d), redes)); hechos++; pintarAvance(); }
+        while (cola.length) { const d = cola.shift(); crudo.set(d, await fuenteDia(d)); hechos++; pintarAvance(); }
       }));
-      redes.forEach(r => { r.infPrevio = null; });
-      // lo reportado en los informes CIC (estimado por tramo) se suma como recorrido de ese día
-      redes.forEach(red => (inf[red.clave] || []).forEach(([i, f]) => {
-        const t = red.tramos[i]; if (!t || t.hecho25) return;
-        if (f < inicio || !porDia.has(f)) { if (f < desde) (red.infPrevio ||= new Set()).add(i); return; }
-        porDia.get(f)[red.clave].cubiertos.add(i); (porDia.get(f)[red.clave].inf ||= new Set()).add(i);
-      }));
-      INF = calcular(centro, redes, dias, porDia, desde, hasta, inicio);
+      // arma el recorrido de cada día con la regla activa y le suma lo reportado en los informes CIC (estimado por tramo)
+      const armar = () => {
+        const porDia = new Map(); dias.forEach(d => porDia.set(d, analizarDia(crudo.get(d), redes)));
+        redes.forEach(r => { r.infPrevio = null; });
+        redes.forEach(red => (inf[red.clave] || []).forEach(([i, f]) => {
+          const t = red.tramos[i]; if (!t || t.hecho25) return;
+          if (f < inicio || !porDia.has(f)) { if (f < desde) (red.infPrevio ||= new Set()).add(i); return; }
+          porDia.get(f)[red.clave].cubiertos.add(i); (porDia.get(f)[red.clave].inf ||= new Set()).add(i);
+        }));
+        return porDia;
+      };
+      // el avance nuevo siempre se cuenta con la regla CIC (decisión de July, 18/12/2026); con «Como Metrogas» cambia el resto
+      usarRegla('cic');
+      const infCic = calcular(centro, redes, dias, armar(), desde, hasta, inicio);
+      if (regla === 'metrogas') {
+        usarRegla('metrogas');
+        INF = calcular(centro, redes, dias, armar(), desde, hasta, inicio);
+        INF.frentes.forEach((f, k) => {
+          const c = infCic.frentes[k], porDiaC = new Map(c.filas.map(x => [x.dia, x.nuevo]));
+          let pend = f.proy0;
+          f.filas.forEach(x => { x.proy = pend; x.nuevo = porDiaC.get(x.dia) || 0; pend -= x.nuevo; x.pend = pend; });
+          f.nuevo = c.nuevo; f.dNuevo = c.dNuevo; f.nuevoSet = c.nuevoSet; f.pendFin = f.proy0 - c.nuevo;
+        });
+        usarRegla('cic');
+      } else INF = infCic;
       pintarInforme(INF);
       $('fZonaPlano').innerHTML = redes.map(r => `<option value="${r.clave}">${esc(r.nombre)}</option>`).join('');
       estado(INF.diasCon ? `Listo: ${INF.diasCon} día(s) con recorrido. Revisa el reporte y descárgalo; el plano se arma por zona.`
@@ -502,21 +519,21 @@
       <h3>1. Resumen del periodo</h3>
       <div class="kpis">
         <div><b>${I.diasCon}</b><small>Días con recorrido registrado</small></div>
-        <div><b>—</b><small>Proyección al inicio del periodo (red del programa 2026: ${kmf(I.redes.reduce((s, r) => s + r.total, 0))} km) · sin historial completo</small></div>
+        <div><b>${kmf(sum('proy0'))} km</b><small>Proyección al inicio del periodo (red del programa 2026: ${kmf(I.redes.reduce((s, r) => s + r.total, 0))} km)</small></div>
         <div><b>${kmf(sum('redPer'))} km</b><small>Red recorrida en el periodo, sin repetir tramos</small></div>
         <div><b>${kmf(sum('nuevo'))} km</b><small>Avance nuevo (red que no se había recorrido antes)</small></div>
         <div><b>${kmf(gps)} km</b><small>Distancia GPS · ${fh(seg)} h en los frentes</small></div>
-        <div><b>—</b><small>Pendiente al cierre del periodo · sin historial completo · ${tecs.length} técnico(s)</small></div>
+        <div><b>${kmf(sum('pendFin'))} km</b><small>Pendiente al cierre del periodo · ${tecs.length} técnico(s)</small></div>
       </div>
       <h3>2. Proyección cartográfica por frente de trabajo</h3>
-      <p class="nota">Solo cuenta la red del programa 2026 (la que el plano de reseguimiento 2026 marca «por reseguir»); la reseguida en 2025 no entra. Muestra cómo quedó cada frente al cierre del periodo. «—»: no tenemos el historial completo del frente (lo recorrido antes de que empezara nuestro GPS no está), así que lo reseguido antes, la proyección, lo pendiente y el porcentaje se dejan en blanco para no confundir. El avance nuevo descuenta lo recorrido desde «Contar avance desde»: con el GPS y, en los días sin GPS, con lo estimado a partir del «Fin de jornada» (esos días salen con 0 técnicos y 0 horas).</p>
+      <p class="nota">Solo cuenta la red del programa 2026 (la que el plano de reseguimiento 2026 marca «por reseguir»); la reseguida en 2025 no entra. Muestra cómo quedó cada frente al cierre del periodo. Lo reseguido antes se cuenta desde «Contar avance desde»: con el GPS y, en los días sin GPS, con lo estimado a partir del «Fin de jornada» (esos días salen con 0 técnicos y 0 horas); lo de antes de esa fecha no está. ${I.regla === 'metrogas' ? 'Con la regla «Como Metrogas» la red recorrida, lo reseguido antes y la proyección van con esa regla, y el avance nuevo (y por eso lo pendiente) con la regla CIC.' : ''}</p>
       <table><thead><tr><th>Frente de trabajo</th><th class="n">Red del programa 2026 (km)</th><th class="n">Reseguido antes del periodo (km)</th><th class="n">Proyección al inicio del periodo (km)</th><th class="n">Avance nuevo en el periodo (km)</th><th class="n">Pendiente al cierre (km)</th><th class="n">Avance del frente</th></tr></thead><tbody>
-        ${F.map(f => `<tr><td>Red secundaria · ${esc(f.red.nombre)}</td><td class="n">${kmf(f.red.total)}</td><td class="n">—</td><td class="n">—</td><td class="n">${kmf(f.nuevo)}</td><td class="n">—</td><td class="n">—</td></tr>`).join('')}
-        <tr class="tot"><td>Total</td><td class="n">${kmf(I.redes.reduce((s, r) => s + r.total, 0))}</td><td class="n">—</td><td class="n">—</td><td class="n">${kmf(sum('nuevo'))}</td><td class="n">—</td><td></td></tr>
+        ${F.map(f => `<tr><td>Red secundaria · ${esc(f.red.nombre)}</td><td class="n">${kmf(f.red.total)}</td><td class="n">${kmf(f.gpsPrev)}</td><td class="n">${kmf(f.proy0)}</td><td class="n">${kmf(f.nuevo)}</td><td class="n">${kmf(f.pendFin)}</td><td class="n">${nf((1 - f.pendFin / f.red.total) * 100, 1)} %</td></tr>`).join('')}
+        <tr class="tot"><td>Total</td><td class="n">${kmf(I.redes.reduce((s, r) => s + r.total, 0))}</td><td class="n">${kmf(sum('gpsPrev'))}</td><td class="n">${kmf(sum('proy0'))}</td><td class="n">${kmf(sum('nuevo'))}</td><td class="n">${kmf(sum('pendFin'))}</td><td></td></tr>
       </tbody></table>
       <h3>3. Recorrido por día</h3>
       ${filas.length ? `<table><thead><tr><th>Fecha</th><th>Frente de trabajo</th><th class="n">Téc.</th><th class="n">Horas</th><th class="n">Km GPS</th><th class="n">Proyección inicial del día (km)</th><th class="n">Red recorrida en el día (km)</th><th class="n">Avance nuevo (km)</th><th class="n">Pendiente al cierre (km)</th></tr></thead><tbody>
-        ${filas.map(x => `<tr><td>${fDia(x.dia)}</td><td>Red secundaria · ${esc(x.f.red.nombre)}</td><td class="n">${x.tecs}</td><td class="n">${fh(x.seg)}</td><td class="n">${kmf(x.gps)}</td><td class="n">—</td><td class="n">${kmf(x.red)}</td><td class="n">${kmf(x.nuevo)}</td><td class="n">—</td></tr>`).join('')}
+        ${filas.map(x => `<tr><td>${fDia(x.dia)}</td><td>Red secundaria · ${esc(x.f.red.nombre)}</td><td class="n">${x.tecs}</td><td class="n">${fh(x.seg)}</td><td class="n">${kmf(x.gps)}</td><td class="n">${kmf(x.proy)}</td><td class="n">${kmf(x.red)}</td><td class="n">${kmf(x.nuevo)}</td><td class="n">${kmf(x.pend)}</td></tr>`).join('')}
         <tr class="tot"><td>Periodo</td><td>${I.diasCon} días</td><td class="n">${tecs.length}</td><td class="n">${fh(seg)}</td><td class="n">${kmf(gps)}</td><td></td><td class="n">${kmf(sum('redPer'))} †</td><td class="n">${kmf(sum('nuevo'))}</td><td></td></tr>
       </tbody></table>
       <p class="nota">† Total del periodo sin repetir tramos: la suma de los días puede ser mayor porque un tramo recorrido en dos jornadas cuenta en cada una.</p>` : '<p class="nota">No hay recorridos dentro de los frentes en este periodo.</p>'}
