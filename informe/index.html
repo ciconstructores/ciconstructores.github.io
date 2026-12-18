@@ -398,7 +398,7 @@
       estado('Cargando la red de los frentes…');
       const fz = $('fFrente').value, zonasSel = CENTROS[centro].zonas.filter(z => !fz || z.endsWith(fz));
       const redes = await Promise.all(zonasSel.map(fuenteRed));
-      const inf = await fuenteInf();
+      const inf = {};   // sin estimados: solo lo que registró el GPS (lo incompleto sale en blanco)
       const porDia = new Map(); let hechos = 0;
       const pintarAvance = () => estado(`Leyendo el GPS de los técnicos: ${hechos} de ${dias.length} días…<div class="barra"><i style="width:${hechos / dias.length * 100}%"></i></div>`);
       pintarAvance();
@@ -497,21 +497,21 @@
       <h3>1. Resumen del periodo</h3>
       <div class="kpis">
         <div><b>${I.diasCon}</b><small>Días con recorrido registrado</small></div>
-        <div><b>${kmf(sum('proy0'))} km</b><small>Proyección al inicio del periodo (red del programa 2026: ${kmf(I.redes.reduce((s, r) => s + r.total, 0))} km)</small></div>
+        <div><b>—</b><small>Proyección al inicio del periodo (red del programa 2026: ${kmf(I.redes.reduce((s, r) => s + r.total, 0))} km) · sin historial completo</small></div>
         <div><b>${kmf(sum('redPer'))} km</b><small>Red recorrida en el periodo, sin repetir tramos</small></div>
         <div><b>${kmf(sum('nuevo'))} km</b><small>Avance nuevo (red que no se había recorrido antes)</small></div>
         <div><b>${kmf(gps)} km</b><small>Distancia GPS · ${fh(seg)} h en los frentes</small></div>
-        <div><b>${kmf(sum('pendFin'))} km</b><small>Pendiente al cierre del periodo · ${tecs.length} técnico(s)</small></div>
+        <div><b>—</b><small>Pendiente al cierre del periodo · sin historial completo · ${tecs.length} técnico(s)</small></div>
       </div>
       <h3>2. Proyección cartográfica por frente de trabajo</h3>
-      <p class="nota">Solo cuenta la red del programa 2026 (la que el plano de reseguimiento 2026 marca «por reseguir»); la reseguida en 2025 no entra. Muestra cómo quedó cada frente al cierre del periodo.</p>
+      <p class="nota">Solo cuenta la red del programa 2026 (la que el plano de reseguimiento 2026 marca «por reseguir»); la reseguida en 2025 no entra. Muestra cómo quedó cada frente al cierre del periodo. «—»: no tenemos el historial completo del frente (lo recorrido antes de que empezara nuestro GPS no está), así que lo reseguido antes, la proyección, lo pendiente y el porcentaje se dejan en blanco para no confundir. El avance nuevo se cuenta frente a lo que registró nuestro GPS desde «Contar avance desde». Los días sin GPS no salen.</p>
       <table><thead><tr><th>Frente de trabajo</th><th class="n">Red del programa 2026 (km)</th><th class="n">Reseguido antes del periodo (km)</th><th class="n">Proyección al inicio del periodo (km)</th><th class="n">Avance nuevo en el periodo (km)</th><th class="n">Pendiente al cierre (km)</th><th class="n">Avance del frente</th></tr></thead><tbody>
-        ${F.map(f => `<tr><td>Red secundaria · ${esc(f.red.nombre)}</td><td class="n">${kmf(f.red.total)}</td><td class="n">${kmf(f.gpsPrev)}</td><td class="n">${kmf(f.proy0)}</td><td class="n">${kmf(f.nuevo)}</td><td class="n">${kmf(f.pendFin)}</td><td class="n">${nf((1 - f.pendFin / f.red.total) * 100, 1)} %</td></tr>`).join('')}
-        <tr class="tot"><td>Total</td><td class="n">${kmf(I.redes.reduce((s, r) => s + r.total, 0))}</td><td class="n">${kmf(sum('gpsPrev'))}</td><td class="n">${kmf(sum('proy0'))}</td><td class="n">${kmf(sum('nuevo'))}</td><td class="n">${kmf(sum('pendFin'))}</td><td></td></tr>
+        ${F.map(f => `<tr><td>Red secundaria · ${esc(f.red.nombre)}</td><td class="n">${kmf(f.red.total)}</td><td class="n">—</td><td class="n">—</td><td class="n">${kmf(f.nuevo)}</td><td class="n">—</td><td class="n">—</td></tr>`).join('')}
+        <tr class="tot"><td>Total</td><td class="n">${kmf(I.redes.reduce((s, r) => s + r.total, 0))}</td><td class="n">—</td><td class="n">—</td><td class="n">${kmf(sum('nuevo'))}</td><td class="n">—</td><td></td></tr>
       </tbody></table>
       <h3>3. Recorrido por día</h3>
       ${filas.length ? `<table><thead><tr><th>Fecha</th><th>Frente de trabajo</th><th class="n">Téc.</th><th class="n">Horas</th><th class="n">Km GPS</th><th class="n">Proyección inicial del día (km)</th><th class="n">Red recorrida en el día (km)</th><th class="n">Avance nuevo (km)</th><th class="n">Pendiente al cierre (km)</th></tr></thead><tbody>
-        ${filas.map(x => `<tr><td>${fDia(x.dia)}</td><td>Red secundaria · ${esc(x.f.red.nombre)}</td><td class="n">${x.tecs}</td><td class="n">${fh(x.seg)}</td><td class="n">${kmf(x.gps)}</td><td class="n">${kmf(x.proy)}</td><td class="n">${kmf(x.red)}</td><td class="n">${kmf(x.nuevo)}</td><td class="n">${kmf(x.pend)}</td></tr>`).join('')}
+        ${filas.map(x => `<tr><td>${fDia(x.dia)}</td><td>Red secundaria · ${esc(x.f.red.nombre)}</td><td class="n">${x.tecs}</td><td class="n">${fh(x.seg)}</td><td class="n">${kmf(x.gps)}</td><td class="n">—</td><td class="n">${kmf(x.red)}</td><td class="n">${kmf(x.nuevo)}</td><td class="n">—</td></tr>`).join('')}
         <tr class="tot"><td>Periodo</td><td>${I.diasCon} días</td><td class="n">${tecs.length}</td><td class="n">${fh(seg)}</td><td class="n">${kmf(gps)}</td><td></td><td class="n">${kmf(sum('redPer'))} †</td><td class="n">${kmf(sum('nuevo'))}</td><td></td></tr>
       </tbody></table>
       <p class="nota">† Total del periodo sin repetir tramos: la suma de los días puede ser mayor porque un tramo recorrido en dos jornadas cuenta en cada una.</p>` : '<p class="nota">No hay recorridos dentro de los frentes en este periodo.</p>'}
