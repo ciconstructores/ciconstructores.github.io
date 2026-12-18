@@ -501,6 +501,9 @@
     const usados = diam.map((_, k) => F.some(f => f.dPer[k] > 0)); if (!usados.some(Boolean)) usados[0] = true;
     const per = `${fCorta(I.desde)} al ${fCorta(I.hasta)}`;
     const tecs = [...I.tecs.values()].sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
+    // días sin GPS cuyo recorrido sale de lo estimado con el «Fin de jornada»
+    const sinGps = I.dias.filter(d => I.redes.some(r => { const z = I.porDia.get(d)[r.clave]; return z && !z.tecs.size && z.inf && z.inf.size; }));
+    const falta = `<div style="border:1.6px solid #E8710A;background:#FFF1E0;border-radius:5px;padding:7px 10px;margin:10px 0 4px;font-size:9.2pt;break-inside:avoid"><b style="color:#B54D00">⚠ Falta en este informe:</b> lo reseguido antes del ${fCorta(I.inicio)} no está en nuestros datos (Metrogas sí lo tiene en su sistema). Por eso lo reseguido antes, la proyección, lo pendiente y el % no cuadran con los de Metrogas.${sinGps.length ? ` Además, ${sinGps.length === 1 ? 'el día' : 'los días'} ${sinGps.map(fCorta).join(', ')} no ${sinGps.length === 1 ? 'tiene' : 'tienen'} GPS: su recorrido es un estimado a partir del «Fin de jornada» del técnico.` : ''}</div>`;
     const fh = s => nf(s / 3600, 1);
     $('informe').innerHTML = `<article class="hoja">
       <div class="enc"><img src="../icon-192.png" alt=""><div><b style="color:var(--az);font-size:11pt">Compañía de Ingenieros Constructores — CIC</b><br><span style="color:var(--su);font-size:8.6pt">Contratista de Metrogas de Colombia S.A. E.S.P. · Reseguimiento y patrullaje de redes</span></div>
@@ -525,6 +528,7 @@
         <div><b>${kmf(gps)} km</b><small>Distancia GPS · ${fh(seg)} h en los frentes</small></div>
         <div><b>${kmf(sum('pendFin'))} km</b><small>Pendiente al cierre del periodo · ${tecs.length} técnico(s)</small></div>
       </div>
+      ${falta}
       <h3>2. Proyección cartográfica por frente de trabajo</h3>
       <p class="nota">Solo cuenta la red del programa 2026 (la que el plano de reseguimiento 2026 marca «por reseguir»); la reseguida en 2025 no entra. Muestra cómo quedó cada frente al cierre del periodo. Lo reseguido antes se cuenta desde «Contar avance desde»: con el GPS y, en los días sin GPS, con lo estimado a partir del «Fin de jornada» (esos días salen con 0 técnicos y 0 horas); lo de antes de esa fecha no está. ${I.regla === 'metrogas' ? 'Con la regla «Como Metrogas» la red recorrida, lo reseguido antes y la proyección van con esa regla, y el avance nuevo (y por eso lo pendiente) con la regla CIC.' : ''}</p>
       <table><thead><tr><th>Frente de trabajo</th><th class="n">Red del programa 2026 (km)</th><th class="n">Reseguido antes del periodo (km)</th><th class="n">Proyección al inicio del periodo (km)</th><th class="n">Avance nuevo en el periodo (km)</th><th class="n">Pendiente al cierre (km)</th><th class="n">Avance del frente</th></tr></thead><tbody>
