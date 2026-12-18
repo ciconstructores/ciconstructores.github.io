@@ -109,6 +109,7 @@
   <h1><img src="../icon-192.png" alt=""><span>Informe de recorrido<small>GPS de los técnicos frente a la red de cada zona</small></span></h1>
   <label>Centro operativo<select id="fCentro"><option value="oca">Ocaña</option><option value="gua">Guanentá</option></select></label>
   <label>Frente<select id="fFrente"><option value="">Todas las zonas</option><option value="1">Zona 1</option><option value="2">Zona 2</option></select></label>
+  <label title="Cómo se cuenta un tramo como recorrido">Regla<select id="fRegla"><option value="cic">CIC (60 % a 20 m, a pie)</option><option value="metrogas">Como Metrogas (25 m)</option></select></label>
   <label>Desde<input type="date" id="fDesde"></label>
   <label>Hasta<input type="date" id="fHasta"></label>
   <label title="El avance se cuenta desde esta fecha (lo recorrido antes del periodo se descuenta de la proyección)">Contar avance desde<input type="date" id="fInicio"></label>
@@ -144,7 +145,7 @@
   const RADIO = 25;                 // m: un tramo cuenta si su punto medio queda a 25 m o menos del trazo
   const HUECO = 15 * 60;            // s: entre dos reportes más separados no se une el trazo
   const VEL_MAX = 33;               // m/s (≈120 km/h): saltos más rápidos son errores del GPS
-  const VEL_PIE = 2.2;              // m/s (≈8 km/h): solo cuenta red y km GPS lo recorrido caminando (en moto no, como la app de Metrogas)
+  let VEL_PIE = 2.2;              // m/s (≈8 km/h): solo cuenta red y km GPS lo recorrido caminando (en moto no, como la app de Metrogas)
   const PRECISION_MAX = 50;         // m: se ignoran puntos con más error
   const MARGEN = 300;               // m alrededor de la red para considerar que el técnico estaba en el frente
   const DESFASE = 5 * 3600;         // Colombia UTC-5
@@ -307,7 +308,10 @@
   /* ===== Regla de recorrido (igual en mapa, Recorridos, Control e Informes) =====
      Un tramo cuenta si el técnico caminó A LO LARGO de él: al menos el 60 % del tramo queda a 20 m o menos del trazo
      (muestras cada 5 m). Así no cuentan las calles paralelas que solo quedan cerca. Lecturas con error > 50 m no se usan. */
-  const LARGO_RADIO = 20, LARGO_FRACCION = 0.6, LARGO_PASO = 5, PRECISION_UTIL = 50;
+  let LARGO_RADIO = 20, LARGO_FRACCION = 0.6; const LARGO_PASO = 5, PRECISION_UTIL = 50;
+  // «Como Metrogas»: un tramo cuenta completo si cualquier parte queda a 25 m o menos del trazo, sin filtro de moto
+  const REGLAS = { cic: { radio: 20, fraccion: 0.6, pie: 2.2 }, metrogas: { radio: 25, fraccion: 0.0001, pie: Infinity } };
+  const usarRegla = k => { const r = REGLAS[k] || REGLAS.cic; LARGO_RADIO = r.radio; LARGO_FRACCION = r.fraccion; VEL_PIE = r.pie; return REGLAS[k] ? k : 'cic'; };
   function muestrasRed(R, pts, P, usar) {   // pts(i) → [[lat,lon]…]; usar(i) → si el tramo entra
     if (R._mu) return R._mu;
     const C = 25, rej = new Map(), tot = [];
@@ -388,6 +392,7 @@
   let INF = null;   // último informe calculado
   async function generar() {
     const centro = $('fCentro').value, desde = $('fDesde').value, hasta = $('fHasta').value;
+    const regla = usarRegla($('fRegla').value);
     let inicio = $('fInicio').value || desde;
     if (!desde || !hasta || desde > hasta) return estado('Revisa las fechas: «Desde» debe ser igual o anterior a «Hasta».', true);
     if (inicio > desde) inicio = desde;
@@ -467,7 +472,7 @@
     }));
     const diasCon = new Set(frentes.flatMap(f => f.filas.map(x => x.dia))).size;
     return { centro, C: CENTROS[centro], redes, dias, porDia, desde, hasta, inicio, frentes, tecs, diasCon,
-      solicita: $('fSolicita').value.trim(), elabora: $('fElabora').value.trim(), generado: ahoraTxt() };
+      regla: $('fRegla').value === 'metrogas' ? 'metrogas' : 'cic', solicita: $('fSolicita').value.trim(), elabora: $('fElabora').value.trim(), generado: ahoraTxt() };
   }
 
   /* ===== Reporte (hoja A4) ===== */
@@ -529,9 +534,9 @@
       <h3>Notas de método</h3>
       <p class="nota"><b>Fuente.</b> Ubicación GPS de los celulares de los técnicos (ubicación compartida de Google, leída cada minuto por el robot de CIC y guardada en la base de CIC). Red de cada frente tomada del plano «${esc(I.redes[0].fuente || 'Reseguimiento 2026')}».</p>
       <p class="nota"><b>Programa 2026.</b> Solo se cuenta la red que el plano de reseguimiento 2026 marca «por reseguir»; la red reseguida en 2025 no entra en las cifras. La proyección al inicio del periodo descuenta lo recorrido con GPS desde el ${fCorta(I.inicio)} hasta el día anterior al periodo.</p>
-      <p class="nota"><b>Red recorrida.</b> Longitud cartográfica de los tramos que el técnico recorrió caminando a lo largo: al menos el 60 % del tramo quedó a 20 m o menos del trazo GPS del día; un tramo cuenta completo. El trazo une reportes seguidos con menos de ${HUECO / 60} min de diferencia; los puntos con error mayor a ${PRECISION_MAX} m y los saltos imposibles no se cuentan. El «avance nuevo» solo cuenta red pendiente que no se había recorrido antes.</p>
+      <p class="nota"><b>Red recorrida.</b> ${I.regla === 'metrogas' ? 'Regla «Como Metrogas»: longitud cartográfica de los tramos que quedaron a 25 m o menos del trazo GPS del día (cualquier parte del tramo), también lo recorrido en moto; un tramo cuenta completo.' : 'Longitud cartográfica de los tramos que el técnico recorrió caminando a lo largo: al menos el 60 % del tramo quedó a 20 m o menos del trazo GPS del día; un tramo cuenta completo.'} El trazo une reportes seguidos con menos de ${HUECO / 60} min de diferencia; los puntos con error mayor a ${PRECISION_MAX} m y los saltos imposibles no se cuentan. El «avance nuevo» solo cuenta red pendiente que no se había recorrido antes.</p>
       <p class="nota"><b>Lo reportado en los informes CIC.</b> Antes de tener el GPS (y en los días sin él), la red reseguida sale de los informes ya enviados: los metros por día y por diámetro (reporte de Metrogas para Guanentá; «Fin de jornada» para Ocaña) se ubican en los tramos más cercanos, siguiendo la red, a los puntos reportados ese día (poliválvulas, anomalías y fugas). Las cifras cuadran con lo reportado; la ubicación exacta de cada tramo es estimada.</p>
-      <p class="nota"><b>Km GPS y horas.</b> Las horas son el tiempo entre reportes seguidos dentro de la zona del frente (red más ${MARGEN} m). Los km GPS y la red recorrida solo cuentan lo recorrido caminando (≤ 8 km/h): lo que el técnico hace en moto no se cuenta, como en la app de Metrogas, que solo graba con la sesión abierta. Los km GPS incluyen repasos, por eso no coincide con los kilómetros de red. Como el celular reporta aproximadamente cada minuto, el trazo entre dos reportes es una línea recta y puede marcar tramos cercanos que no se caminaron o dejar de marcar algunos recorridos.</p>
+      <p class="nota"><b>Km GPS y horas.</b> Las horas son el tiempo entre reportes seguidos dentro de la zona del frente (red más ${MARGEN} m). ${I.regla === 'metrogas' ? 'Con la regla «Como Metrogas» los km GPS y la red recorrida cuentan todo el trazo, también en moto.' : 'Los km GPS y la red recorrida solo cuentan lo recorrido caminando (≤ 8 km/h): lo que el técnico hace en moto no se cuenta, como en la app de Metrogas, que solo graba con la sesión abierta.'} Los km GPS incluyen repasos, por eso no coincide con los kilómetros de red. Como el celular reporta aproximadamente cada minuto, el trazo entre dos reportes es una línea recta y puede marcar tramos cercanos que no se caminaron o dejar de marcar algunos recorridos.</p>
       <div style="display:flex;gap:30mm;margin-top:26px">
         <div><div class="firma">${esc(I.elabora || ' ')}</div><span class="nota">Elaboró</span></div>
         <div><div class="firma">&nbsp;</div><span class="nota">Revisó</span></div>
@@ -568,7 +573,7 @@
           <div><i class="l" style="background:${COL.gps}"></i>Trazo GPS de los técnicos</div>
           <div><i style="width:3.2mm;height:3.2mm;border-radius:50%;background:#FFE600;border:.3mm solid #111;margin:0 4.4mm"></i>Poliválvula de anillo (${red.valvulas.filter(v => !v[0]).length})</div>
           <div><i style="width:3.2mm;height:3.2mm;border-radius:50%;background:#E60000;border:.3mm solid #111;margin:0 4.4mm"></i>Poliválvula de troncal (${red.valvulas.filter(v => v[0]).length})</div>
-          <p class="nota" style="margin-top:2mm">Un tramo cuenta como recorrido si al menos el 60 % de su largo quedó a 20 m o menos del trazo GPS (solo a pie, precisión ≤ 50 m).</p></div>
+          <p class="nota" style="margin-top:2mm">${I.regla === 'metrogas' ? 'Regla «Como Metrogas»: un tramo cuenta como recorrido si cualquier parte quedó a 25 m o menos del trazo GPS (precisión ≤ 50 m).' : 'Un tramo cuenta como recorrido si al menos el 60 % de su largo quedó a 20 m o menos del trazo GPS (solo a pie, precisión ≤ 50 m).'}</p></div>
         <div class="pl-caja" style="font-size:7.4pt"><b>Técnicos en el frente:</b> ${[...I.tecs.values()].filter(t => t.frentes.has(red.nombre)).map(t => esc(t.nombre)).join(', ') || '—'}<br>
           <b>Red base:</b> ${esc(red.fuente || '')}<br><b>Mapa base:</b> Esri World Light Gray (Esri, HERE, Garmin, © OpenStreetMap)</div>
         <div class="rot"><div class="r1"><img src="../icon-192.png" alt=""><div><b>COMPAÑÍA DE INGENIEROS CONSTRUCTORES — CIC</b><br><small>Redes de distribución de gas natural · ${esc(I.C.nombre)} · Contrato n.º 102 Metrogas</small></div></div>
