@@ -108,6 +108,7 @@
 <div class="ops" id="ops">
   <h1><img src="../icon-192.png" alt=""><span>Informe de recorrido<small>GPS de los técnicos frente a la red de cada zona</small></span></h1>
   <label>Centro operativo<select id="fCentro"><option value="oca">Ocaña</option><option value="gua">Guanentá</option></select></label>
+  <label>Frente<select id="fFrente"><option value="">Todas las zonas</option><option value="1">Zona 1</option><option value="2">Zona 2</option></select></label>
   <label>Desde<input type="date" id="fDesde"></label>
   <label>Hasta<input type="date" id="fHasta"></label>
   <label title="El avance se cuenta desde esta fecha (lo recorrido antes del periodo se descuenta de la proyección)">Contar avance desde<input type="date" id="fInicio"></label>
@@ -395,7 +396,8 @@
     ['bGenerar', 'bInforme', 'bPlano', 'fZonaPlano'].forEach(id => $(id).disabled = true);
     try {
       estado('Cargando la red de los frentes…');
-      const redes = await Promise.all(CENTROS[centro].zonas.map(fuenteRed));
+      const fz = $('fFrente').value, zonasSel = CENTROS[centro].zonas.filter(z => !fz || z.endsWith(fz));
+      const redes = await Promise.all(zonasSel.map(fuenteRed));
       const inf = await fuenteInf();
       const porDia = new Map(); let hechos = 0;
       const pintarAvance = () => estado(`Leyendo el GPS de los técnicos: ${hechos} de ${dias.length} días…<div class="barra"><i style="width:${hechos / dias.length * 100}%"></i></div>`);
