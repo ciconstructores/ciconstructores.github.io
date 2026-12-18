@@ -403,7 +403,7 @@
       estado('Cargando la red de los frentes…');
       const fz = $('fFrente').value, zonasSel = CENTROS[centro].zonas.filter(z => !fz || z.endsWith(fz));
       const redes = await Promise.all(zonasSel.map(fuenteRed));
-      const inf = {};   // sin estimados: solo lo que registró el GPS (lo incompleto sale en blanco)
+      const inf = await fuenteInf();   // días sin GPS: estimado con el «Fin de jornada» (para el avance nuevo)
       const porDia = new Map(); let hechos = 0;
       const pintarAvance = () => estado(`Leyendo el GPS de los técnicos: ${hechos} de ${dias.length} días…<div class="barra"><i style="width:${hechos / dias.length * 100}%"></i></div>`);
       pintarAvance();
@@ -509,7 +509,7 @@
         <div><b>—</b><small>Pendiente al cierre del periodo · sin historial completo · ${tecs.length} técnico(s)</small></div>
       </div>
       <h3>2. Proyección cartográfica por frente de trabajo</h3>
-      <p class="nota">Solo cuenta la red del programa 2026 (la que el plano de reseguimiento 2026 marca «por reseguir»); la reseguida en 2025 no entra. Muestra cómo quedó cada frente al cierre del periodo. «—»: no tenemos el historial completo del frente (lo recorrido antes de que empezara nuestro GPS no está), así que lo reseguido antes, la proyección, lo pendiente y el porcentaje se dejan en blanco para no confundir. El avance nuevo se cuenta frente a lo que registró nuestro GPS desde «Contar avance desde». Los días sin GPS no salen.</p>
+      <p class="nota">Solo cuenta la red del programa 2026 (la que el plano de reseguimiento 2026 marca «por reseguir»); la reseguida en 2025 no entra. Muestra cómo quedó cada frente al cierre del periodo. «—»: no tenemos el historial completo del frente (lo recorrido antes de que empezara nuestro GPS no está), así que lo reseguido antes, la proyección, lo pendiente y el porcentaje se dejan en blanco para no confundir. El avance nuevo descuenta lo recorrido desde «Contar avance desde»: con el GPS y, en los días sin GPS, con lo estimado a partir del «Fin de jornada» (esos días salen con 0 técnicos y 0 horas).</p>
       <table><thead><tr><th>Frente de trabajo</th><th class="n">Red del programa 2026 (km)</th><th class="n">Reseguido antes del periodo (km)</th><th class="n">Proyección al inicio del periodo (km)</th><th class="n">Avance nuevo en el periodo (km)</th><th class="n">Pendiente al cierre (km)</th><th class="n">Avance del frente</th></tr></thead><tbody>
         ${F.map(f => `<tr><td>Red secundaria · ${esc(f.red.nombre)}</td><td class="n">${kmf(f.red.total)}</td><td class="n">—</td><td class="n">—</td><td class="n">${kmf(f.nuevo)}</td><td class="n">—</td><td class="n">—</td></tr>`).join('')}
         <tr class="tot"><td>Total</td><td class="n">${kmf(I.redes.reduce((s, r) => s + r.total, 0))}</td><td class="n">—</td><td class="n">—</td><td class="n">${kmf(sum('nuevo'))}</td><td class="n">—</td><td></td></tr>
