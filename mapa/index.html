@@ -200,8 +200,10 @@
   .entrar-btn:disabled{opacity:.6;cursor:wait;}
   .entrar-pie{margin:12px 0 0;font-size:11.5px;color:#4F6475;text-align:center;}
 </style>
+<link rel="stylesheet" href="../ubicacion/tema.css?v=1">
 </head>
-<body>
+<body class="t-mapa">
+<script>if (window.top !== window) document.body.classList.add('en-app');</script>
 <div class="pagina">
   <header class="barra">
     <div class="barra-tit">
@@ -486,7 +488,7 @@
   function bateria(t) {
     if (t.bateria == null) return '';
     const p = Math.max(0, Math.min(100, t.bateria)), baja = p < CONFIG.bateriaBaja && !t.cargando;
-    const col = baja ? '#C62828' : p < 40 ? '#E0A100' : '#1F9D55';
+    const col = baja ? '#FF7364' : p < 40 ? '#FFC94D' : '#2EE6A0';
     return `<span class="tec-bat${baja ? ' baja' : ''}" title="Batería${t.cargando ? ' (cargando)' : ''}">
       <svg width="18" height="10" viewBox="0 0 18 10" aria-hidden="true"><rect x=".5" y=".5" width="15" height="9" rx="2" fill="none" stroke="#98A2AD"/>
       <rect x="16" y="3" width="1.6" height="4" rx=".6" fill="#98A2AD"/><rect x="2" y="2" width="${(12 * p / 100).toFixed(1)}" height="6" rx="1" fill="${col}"/></svg>
@@ -510,7 +512,7 @@
     map.closePopup();
     pintarZonas(); pintar(); irATecnico(null);
   });
-  document.getElementById('nota').innerHTML = `${ICONO_INFO}${DEMO ? 'Datos de ejemplo (técnicos ficticios) · ' : ''}se actualiza cada ${Math.round(CONFIG.recargaMs / 1000)} s`;
+  document.getElementById('nota').innerHTML = `${ICONO_INFO}${DEMO ? 'Datos de ejemplo (técnicos ficticios) · ' : ''}Se actualiza cada ${Math.round(CONFIG.recargaMs / 1000)} s`;
 
   // ---------- mapa ----------
   // (la vista se pone con la primera consulta, ya encuadrada en los técnicos: así no se bajan cuadros de una vista que no se usa)
@@ -659,7 +661,7 @@
     const caidos = de('caido'), senal = de('senal');
     const n = caidos.length + senal.length;
     const cuentas = [[caidos.length, 'Sin conexión', ''], [senal.length, 'Sin señal', ' class="ambar"']].filter(([k]) => k);
-    div.querySelector('.tec-bloque').innerHTML = n ? `<div class="tec-alerta" role="group" aria-label="${cuentas.map(([k, txt]) => `${txt}: ${k}`).join(' · ')}">
+    div.querySelector('.tec-bloque').innerHTML = n ? `<div class="tec-alerta${caidos.length ? '' : ' solo-ambar'}" role="group" aria-label="${cuentas.map(([k, txt]) => `${txt}: ${k}`).join(' · ')}">
         <div class="tec-alerta-tit">${cuentas.map(([k, txt, cls]) => `<span>${txt}</span><b${cls}>${k}</b>`).join('')}</div>
         ${[...caidos, ...senal].map(itemAlerta).join('')}</div>` : '';
     const orden = { fresco: 0, quieto: 1, nodato: 1 };
@@ -671,9 +673,11 @@
         ${avatar(t, 'tec-mini', '<i class="tec-st"></i>')}
         <span class="tec-info"><b>${esc(t.nombre)}</b><span>${est === 'nodato' ? fraseEstado(t, est) : hace(t)}</span></span>${bateria(t)}
       </button>`;
-    }).join('') || (n || (!datos && falloConsulta) ? '' : `<div class="tec-nada" style="padding:6px 4px;">${datos ? 'Nadie de esta zona está compartiendo su ubicación.' : 'Consultando…'}</div>`);
+    }).join('') || (n || (!datos && falloConsulta) ? '' : datos && !conPosicion().length ? '<div class="radar"><i aria-hidden="true"></i><b>Ahora no hay técnicos</b><span>Cuando uno comparta su ubicación, aparece aquí solo.</span></div>'
+      : `<div class="tec-nada" style="padding:6px 4px;">${datos ? 'Nadie de esta zona está compartiendo su ubicación.' : 'Consultando…'}</div>`);
     const enLinea = lista.filter(t => estado(t) === 'fresco').length;
-    div.querySelector('h2').lastChild.textContent = ok ? `Técnicos en vivo · ${enLinea}/${lista.length}` : 'Técnicos en vivo';
+    div.querySelector('h2').innerHTML = !ok || !datos ? 'Técnicos en vivo'
+      : `<span class="tec-num${enLinea ? '' : ' cero'}">${enLinea}</span><span>${lista.length ? `de ${lista.length} en línea` : 'técnicos en vivo'}</span>`;
 
     // la fuente no lee: panel en gris, nadie marcado, y por qué
     div.classList.toggle('sin-lector', !ok);
