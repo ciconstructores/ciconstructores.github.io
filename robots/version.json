@@ -1,7 +1,7 @@
 {
- "version": "2026.12.14-2",
+ "version": "2026.12.29-1",
  "archivos": {
   "central.py": "748e7272b45a62b929eedd004c293b5d940091de8ec4855016a051449805bee8",
-  "robot_tecnicos.py": "56935ebe091654650c969e15236e978ab8b466936782418e76f76d67f99eb551"
+  "robot_tecnicos.py": "f2829d433ce390b18c45239c01cee36539def9ab79ba761163ad9e8c80afeec2"
  }
 }

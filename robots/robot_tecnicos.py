@@ -1,6 +1,6 @@
 """
 Robot TÉCNICOS EN VIVO: captura la ubicación de los técnicos desde Google Maps («Compartir ubicación») y la sube a
-Supabase cada 60 s. Con cada subida, la base actualiza el mapa en vivo y guarda el recorrido (ver el README general).
+Supabase cada 30 s. Con cada subida, la base actualiza el mapa en vivo y guarda el recorrido (ver el README general).
 
 Qué necesita
 - Windows con Python 3.10 o más nuevo, y Google Chrome (o Microsoft Edge, que ya viene con Windows).
@@ -14,8 +14,10 @@ Cómo funciona
   (INICIAR SESION GOOGLE.bat).
 - Ese navegador corre oculto (sin ventana) y renueva solo la sesión de Google, como cualquier Chrome abierto: por eso
   no hay que exportar cookies a mano ni se vence a las pocas horas.
-- Cada 60 s lee «Compartir ubicación» desde la página de Google Maps de ese navegador (la misma consulta que hace la
+- Cada 30 s lee «Compartir ubicación» desde la página de Google Maps de ese navegador (la misma consulta que hace la
   librería locationsharinglib) y sube las posiciones a Supabase con la función actualizar_tecnicos.
+- Si no hay técnicos compartiendo o una lectura falla, lee cada 60 s. Si Google responde que son demasiadas consultas,
+  espera (2, 4, 8 y máximo 10 min) y luego sigue cada 60 s durante 6 horas antes de volver a los 30 s.
 - Cada 30 min recarga Google Maps y cada 6 h reabre el navegador. Si el navegador se cae, lo vuelve a abrir; si se cae
   Python, ROBOT TECNICOS EN VIVO.bat lo reinicia.
 - Si Google cierra la sesión: lo anota en el mapa (tabla lector_tecnicos), en el log y con una notificación de Windows.
@@ -52,7 +54,11 @@ except ImportError:   # main() la instala
 LIBRERIAS = ("playwright", "locationsharinglib", "requests")
 
 # ---------------------------------------------------------------- ajustes
-CADA_SEG = 60               # lectura de Google (no bajar de 60: más seguido arriesga la cuenta)
+CADA_SEG = 30               # lectura de Google con técnicos compartiendo (no bajar de 30: arriesga la cuenta)
+CADA_SEG_LENTO = 60         # sin técnicos, después de una falla o si Google pidió ir más despacio
+FRENO_SEG = 120             # Google dice «demasiadas consultas»: primera espera; se dobla si insiste
+FRENO_MAX_SEG = 600
+FRENO_HORAS = 6             # después de un freno, cuánto sigue al ritmo lento
 AUTHUSER = 0                # la cuenta de rastreo es la única del perfil del robot
 RECARGAR_MIN = 30           # recarga Google Maps (mantiene viva la sesión)
 REABRIR_HORAS = 6           # reabre el navegador entero (evita que crezca la memoria)
@@ -108,6 +114,31 @@ class ErrorLectura(Exception):
 
 class SinSesion(ErrorLectura):
     """Google no reconoce la sesión de la cuenta de rastreo."""
+
+
+class GoogleFrena(ErrorLectura):
+    """Google responde que son demasiadas consultas: hay que ir más despacio."""
+
+
+class Ritmo:
+    """Cada cuánto leer. Sobrevive a que se reabra el navegador."""
+
+    def __init__(self):
+        self.frenos = 0             # frenos seguidos, sin una lectura buena en medio
+        self.lento_hasta = 0.0
+
+    def tras_lectura(self, tecnicos):
+        self.frenos = 0
+        return CADA_SEG if tecnicos and time.monotonic() >= self.lento_hasta else CADA_SEG_LENTO
+
+    def tras_freno(self):
+        espera = min(FRENO_SEG * 2 ** min(self.frenos, 8), FRENO_MAX_SEG)
+        self.frenos += 1
+        self.lento_hasta = time.monotonic() + FRENO_HORAS * 3600
+        return espera
+
+
+RITMO = Ritmo()
 
 
 # ------------------------------------------------------------- utilidades
@@ -430,6 +461,8 @@ class Navegador:
             raise ErrorLectura(f"Sin conexión con Google ({r['texto'][:80]})")
         if r["status"] in (401, 403) and not self.hay_cookies_de_sesion():
             raise SinSesion(AVISO_SESION)
+        if r["status"] == 429:
+            raise GoogleFrena("Error 429: Google pide consultar menos seguido")
         if r["status"] != 200:
             raise ErrorLectura(f"Google respondió {r['status']}")
         if not self.hay_cookies_de_sesion():
@@ -450,7 +483,8 @@ def automatico(sin_subir):
         canal, exe = buscar_navegador()
         if not sin_subir:
             supabase()   # falla aquí mismo si falta el .env
-        log.info("Robot TÉCNICOS EN VIVO en %s. Lee Google Maps cada %d s y sube al mapa.", EQUIPO, CADA_SEG)
+        log.info("Robot TÉCNICOS EN VIVO en %s. Lee Google Maps cada %d s (%d s sin técnicos) y sube al mapa.",
+                 EQUIPO, CADA_SEG, CADA_SEG_LENTO)
         log.info("Navegador: %s (oculto). Perfil: %s", exe.name, PERFIL)
         log.info("Para detenerlo, cierra esta ventana.%s", "  [PRUEBA: no sube nada]" if sin_subir else "")
         no_suspender()
@@ -507,10 +541,11 @@ def trabajar(nav, sin_subir):
                 return
             continue
         except ErrorLectura as e:
-            log.warning("ERROR: %s", e)
+            espera = RITMO.tras_freno() if isinstance(e, GoogleFrena) else CADA_SEG_LENTO
+            log.warning("ERROR: %s. Vuelvo a leer en %d s.", e, espera)
             if not sin_subir:
                 anotar_error(str(e))
-            if dormir(CADA_SEG):
+            if dormir(espera):
                 return
             continue
 
@@ -527,7 +562,7 @@ def trabajar(nav, sin_subir):
             except requests.RequestException as e:
                 detalle = e.response.text[:200] if getattr(e, "response", None) is not None else ""
                 log.warning("ERROR al subir a Supabase: %s %s", e, detalle)
-        if dormir(CADA_SEG):
+        if dormir(RITMO.tras_lectura(len(filas))):
             return
     log.info("Reabro el navegador (cada %d h, para que no crezca la memoria).", REABRIR_HORAS)
 
@@ -608,7 +643,7 @@ def iniciar_sesion():
 def main():
     ap = argparse.ArgumentParser(description="Robot que sube al mapa la ubicación de los técnicos (Google Maps).")
     modo = ap.add_mutually_exclusive_group(required=True)
-    modo.add_argument("--automatico", action="store_true", help="lee y sube cada 60 s sin parar")
+    modo.add_argument("--automatico", action="store_true", help="lee y sube cada 30 s sin parar")
     modo.add_argument("--iniciar-sesion", action="store_true", help="abre el navegador del robot para entrar a Google")
     modo.add_argument("--una", action="store_true", help="una sola lectura de prueba")
     ap.add_argument("--sin-subir", action="store_true", help="no sube nada a Supabase (pruebas)")
