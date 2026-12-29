@@ -62,8 +62,9 @@
   .robot details input{padding:6px 8px;border:1px solid #B9C8D6;border-radius:8px;min-width:220px}
   @media (max-width:640px){.robot{padding:0 10px}.robot .acc .btn{flex:1 1 40%;min-height:44px}.bar h1 small{display:none}main{padding:10px}.tabla{overflow-x:auto}}
 </style>
+<link rel="stylesheet" href="../ubicacion/tema.css?v=1">
 </head>
-<body>
+<body class="t-ctl">
 <div class="bar">
   <h1><img src="../icon-192.png" alt=""><span>Control del día<small>GPS de los técnicos vs. reportes de la app CIC</small></span></h1>
   <div class="seg" role="group" aria-label="Zona" id="centros"></div>
@@ -300,7 +301,7 @@
   }
 
   /* ===== Semáforo ===== */
-  const NIV = { ok: ['🟢', 'ok'], med: ['🟡', 'med'], mal: ['🔴', 'mal'], gris: ['⚪', 'gris'], pre: ['⚪', 'gris'] };
+  const NIV = Object.fromEntries([['ok', 'ok'], ['med', 'med'], ['mal', 'mal'], ['gris', 'gris'], ['pre', 'gris']].map(([k, c]) => [k, [`<i class="pt ${c}" aria-hidden="true"></i>`, c]]));
   function evaluar(a, esHoy, tieneRed, primerGps) {
     const ev = {}, avisos = [];
     const trabajo = a.lecturas > 0 || a.rep.length > 0 || a.jorn;
@@ -390,14 +391,14 @@
     const primerGps = [...res.values()].filter(x => x.lecturas).map(x => x.dia).sort()[0] || null;
     const a = res.get(st.dia), { ev, avisos, peor } = evaluar(a, esHoy, tieneRed, primerGps);
     const card = (k, titulo) => { const [n, v, d] = ev[k]; return `<div class="card ${NIV[n][1]}"><h3>${NIV[n][0]} ${titulo}</h3><div class="v">${v}</div><div class="d">${d}</div></div>`; };
-    const titulo = { ok: ['✅', 'Todo va bien', 'El GPS y los reportes concuerdan.'], med: ['⚠️', 'Hay cosas para revisar', 'Mira los avisos de abajo.'], mal: ['❗', 'Hay problemas', 'Mira los avisos de abajo.'], gris: ['⏸️', 'Sin trabajo registrado', 'No hubo GPS ni reportes ese día.'], pre: ['📋', 'Solo lo reportado', 'Ese día el técnico todavía no compartía la ubicación.'] }[peor];
+    const titulo = { ok: [NIV.ok[0], 'Todo va bien', 'El GPS y los reportes concuerdan.'], med: [NIV.med[0], 'Hay cosas para revisar', 'Mira los avisos de abajo.'], mal: [NIV.mal[0], 'Hay problemas', 'Mira los avisos de abajo.'], gris: [NIV.gris[0], 'Sin trabajo registrado', 'No hubo GPS ni reportes ese día.'], pre: [NIV.gris[0], 'Solo lo reportado', 'Ese día el técnico todavía no compartía la ubicación.'] }[peor];
     const filas = [...res.values()].map(x => ({ x, e: evaluar(x, x.dia === hoyCo(), tieneRed, primerGps) })).filter(({ x, e }) => e.peor !== 'gris' || x.dia === st.dia);
     const sinc = sincronizado ? Math.round((Date.now() - Date.parse(sincronizado)) / 60000) : null;
     $('main').innerHTML = `
       <div class="resumen"><div class="gran">${titulo[0]}</div><div><b>${titulo[1]} · ${esc(CENTROS[st.centro].nombre)}, ${fDia(st.dia)}</b><span>${titulo[2]}${a.tecs.length ? ' Técnico(s) con GPS: ' + a.tecs.map(esc).join(', ') + '.' : ''}</span></div></div>
       <div class="cards">${card('gps', 'GPS del técnico')}${card('rep', 'Reportes vs GPS')}${card('metros', 'Metros GPS vs reportados')}${card('jorn', 'Fin de jornada')}
-        ${tieneRed ? `<div class="card ok"><h3>📈 Avance 2026</h3>${avance.map(z => `<div class="d"><b>${esc(z.nombre)}</b>: ${nf(z.km / 1000)} de ${nf(z.total / 1000)} km (${nf(z.km / z.total * 100, 0)} %)</div><div class="barra"><i style="width:${Math.min(100, z.km / z.total * 100)}%"></i></div>`).join('')}</div>` : ''}</div>
-      <div class="panel"><h2>Avisos</h2>${avisos.length ? avisos.map(([n, t]) => `<div class="aviso"><span>${NIV[n][0]}</span><span>${t}</span></div>`).join('') : '<div class="aviso"><span>🟢</span><span>No hay avisos.</span></div>'}</div>
+        ${tieneRed ? `<div class="card ok"><h3>Avance 2026</h3>${avance.map(z => `<div class="d"><b>${esc(z.nombre)}</b>: ${nf(z.km / 1000)} de ${nf(z.total / 1000)} km (${nf(z.km / z.total * 100, 0)} %)</div><div class="barra"><i style="width:${Math.min(100, z.km / z.total * 100)}%"></i></div>`).join('')}</div>` : ''}</div>
+      <div class="panel"><h2>Avisos</h2>${avisos.length ? avisos.map(([n, t]) => `<div class="aviso"><span>${NIV[n][0]}</span><span>${t}</span></div>`).join('') : '<div class="aviso"><span>${NIV.ok[0]}</span><span>No hay avisos.</span></div>'}</div>
       <div class="panel"><h2>Cuánto se hace cada día · últimos ${DIAS} días</h2><div class="tabla"><table>
         <thead><tr><th>Día</th><th class="n">Horas con GPS</th><th class="n">Red por GPS (km)</th><th class="n">Reportado (km)</th><th class="n">Diferencia</th><th class="n">Reportes</th><th class="n">Con GPS</th><th>Estado</th></tr></thead>
         <tbody>${filas.map(({ x, e }) => {
@@ -419,23 +420,29 @@
   const ESTADO_ROBOT = { trabajando: ['ok', 'Leyendo'], iniciando: ['ok', 'Arrancando'], ejecutando: ['ok', 'Leyendo'], esperando: ['ok', 'Esperando'],
     'con alerta': ['med', 'Con alerta'], detenido: ['med', 'Detenido, se vuelve a abrir solo'], pausado: ['mal', 'Pausado'],
     'fuera de horario': ['gris', 'Fuera de horario'], 'central cerrada': ['mal', 'Central cerrada'] };
+  // el robot dibujado: los ojos y la antena toman el color del estado; con antena que transmite solo si está leyendo
+  const dibujo = lee => `<svg class="robot-dib" viewBox="0 0 170 150" aria-hidden="true"><path d="M85 40V22" stroke="#C9DAF0" stroke-width="5" stroke-linecap="round"/><circle class="luz" cx="85" cy="17" r="8"/>
+    ${lee ? '<path class="onda" d="M66 26a21 21 0 0 1 0-18M104 26a21 21 0 0 0 0-18M55 32a35 35 0 0 1 0-30M115 32a35 35 0 0 0 0-30"/>' : ''}
+    <rect x="8" y="72" width="16" height="34" rx="8" fill="#8FA9CC"/><rect x="146" y="72" width="16" height="34" rx="8" fill="#8FA9CC"/><rect x="22" y="40" width="126" height="98" rx="32" fill="#E9F1FC"/><rect x="36" y="56" width="98" height="60" rx="22" fill="#0A1230"/>
+    <rect class="ojo" x="56" y="70" width="15" height="24" rx="7.5"/><rect class="ojo" x="99" y="70" width="15" height="24" rx="7.5"/><path d="${lee ? 'M74 101q11 8 22 0' : 'M75 104h20'}" fill="none" stroke="#C9DAF0" stroke-width="3.5" stroke-linecap="round"/></svg>`;
   function pintarRobot() {
     const P = ROBOT.panel; if (!P) return;
     const eq = P.equipos[0], o = P.ordenes.find(x => x.robot === 'ubicacion'), pend = o && !o.atendida;
     const r = eq && (eq.robots || []).find(x => x.id === 'ubicacion');
     const latido = eq ? (Date.now() - Date.parse(eq.actualizado)) / 1000 : Infinity, conectado = latido < 90;
     let niv, titulo, det;
-    if (!eq || !r) { niv = 'gris'; titulo = 'Robot de ubicación: todavía no se ha conectado'; det = 'Cuando la Central del portátil se actualice (sola, en unos minutos), aquí verás su estado y podrás manejarla.'; }
+    if (!eq || !r) { niv = 'gris'; titulo = 'Todavía no se ha conectado'; det = 'Cuando la Central del portátil se actualice (sola, en unos minutos), aquí verás su estado y podrás manejarla.'; }
     else if (!conectado) { niv = 'mal'; titulo = 'Portátil sin conexión'; det = `No responde desde las ${horaIso(eq.actualizado)} (${hace(eq.actualizado)}). Está apagado, dormido, sin internet o la Central está cerrada. Los botones funcionan cuando vuelva a conectarse.`; }
     else { const [n, t] = ESTADO_ROBOT[r.estado] || ['gris', r.estado]; niv = n === 'gris' ? 'med' : n;
-      titulo = `Robot de ubicación: ${t}` + (r.forzado ? ' (encendido desde el celular)' : '');
-      det = `Última lectura buena ${hace(r.ultima_ok)} · ${r.ok_hoy} lecturas hoy` + (r.fallos_hoy ? ` · ${r.fallos_hoy} con error` : '') + ` · horario: ${esc(r.horario === 'siempre' ? 'todo el día' : r.horario)}` + (r.alerta ? `<br>⚠️ ${esc(r.alerta)}` : ''); }
+      titulo = t + (r.forzado ? ' (encendido desde el celular)' : '');
+      det = `Última lectura buena ${hace(r.ultima_ok)} · ${r.ok_hoy} lecturas hoy` + (r.fallos_hoy ? ` · ${r.fallos_hoy} con error` : '') + ` · horario: ${esc(r.horario === 'siempre' ? 'todo el día' : r.horario)}` + (r.alerta ? `<br>${esc(r.alerta)}` : ''); }
     const equipo = eq ? `Portátil ${esc(eq.equipo)} · ${conectado ? 'conectado' : 'última conexión'} ${hace(eq.actualizado)}` + (eq.despertar ? ` · ${esc(eq.despertar)}` : '') : '';
-    const ord = o ? (pend ? `⏳ Orden «${esc(nombreOrden(o))}» enviada ${hace(o.creado)}: esperando al portátil…` : `Última orden: «${esc(nombreOrden(o))}» ${hace(o.creado)} → ${esc(o.resultado || 'hecha')}`) : '';
+    const ord = o ? (pend ? `Orden «${esc(nombreOrden(o))}» enviada ${hace(o.creado)}: esperando al portátil…` : `Última orden: «${esc(nombreOrden(o))}» ${hace(o.creado)} → ${esc(o.resultado || 'hecha')}`) : '';
     const pausado = r && (r.pausado || r.estado === 'fuera de horario'), bloq = !!ROBOT.ordenando;
-    $('robot').innerHTML = `<div class="panel ${niv}"><div class="txt"><b>🤖 ${titulo}</b><div>${det}</div>${equipo ? `<div>${equipo}</div>` : ''}${ord ? `<div>${ord}</div>` : ''}</div>
-      <div class="acc">${pausado || !r ? `<button class="btn prim" data-o="encender" type="button" ${bloq ? 'disabled' : ''}>▶ Encender</button>` : `<button class="btn alto" data-o="pausar" type="button" ${bloq ? 'disabled' : ''}>⏸ Pausar</button>`}
-        <button class="btn" data-o="leer_ahora" type="button" ${bloq ? 'disabled' : ''}>⟳ Leer ahora</button><button class="btn" data-o="reiniciar" type="button" ${bloq ? 'disabled' : ''}>Reiniciar</button></div>
+    $('robot').innerHTML = `<div class="panel ${niv}">${dibujo(conectado && niv === 'ok')}<div class="txt"><div class="que">Robot de ubicación</div><b>${titulo}</b><div>${det}</div>${equipo ? `<div>${equipo}</div>` : ''}${ord ? `<div>${ord}</div>` : ''}</div>
+      <div class="acc">${pausado || !r ? `<button class="btn prim" data-o="encender" type="button" ${bloq ? 'disabled' : ''}>Encender</button>` : `<button class="btn alto" data-o="pausar" type="button" ${bloq ? 'disabled' : ''}>Pausar</button>`}
+        <button class="btn" data-o="leer_ahora" type="button" ${bloq ? 'disabled' : ''}>Leer ahora</button><button class="btn" data-o="reiniciar" type="button" ${bloq ? 'disabled' : ''}>Reiniciar</button></div>
+      <div class="camino"><span>Celular del técnico<small>comparte su ubicación</small></span><i></i><span>Google Maps<small>recibe el punto</small></span><i class="corte"></i><span>Robot<small>lee cada 30 segundos</small></span><i class="corte"></i><span>Mapa en vivo<small>se refresca cada 15</small></span></div>
       <details><summary>Cambiar horario del robot</summary><p>Fuera de este horario el robot no lee. Ejemplos: <i>lunes a sabado de 6 a 19</i>, <i>L-S 06:00-19:00</i> o <i>siempre</i>.</p>
         <input id="robot-h" placeholder="lunes a sabado de 6 a 19" value="${esc(r && r.horario !== 'siempre' ? r.horario : '')}"> <button class="btn" data-o="horario" type="button" ${bloq ? 'disabled' : ''}>Guardar horario</button></details></div>`;
     $('robot').hidden = false;
@@ -443,7 +450,7 @@
   const nombreOrden = o => ({ encender: 'Encender', pausar: 'Pausar', leer_ahora: 'Leer ahora', reiniciar: 'Reiniciar', horario: 'Horario ' + (o.valor || '') }[o.orden] || o.orden);
   async function cargarRobot() {
     try { ROBOT.panel = await rpc('central_panel', {}); pintarRobot(); }
-    catch (e) { if (e instanceof SinSesion) $('robot').hidden = true; else if (e.status !== 404) { $('robot').hidden = false; $('robot').innerHTML = `<div class="panel med"><div class="txt"><b>🤖 Robot de ubicación</b><div>No se pudo leer el estado: ${esc(e.message)}</div></div></div>`; } }
+    catch (e) { if (e instanceof SinSesion) $('robot').hidden = true; else if (e.status !== 404) { $('robot').hidden = false; $('robot').innerHTML = `<div class="panel med"><div class="txt"><b>Robot de ubicación</b><div>No se pudo leer el estado: ${esc(e.message)}</div></div></div>`; } }
   }
   $('robot').addEventListener('click', async e => {
     const b = e.target.closest('[data-o]'); if (!b || ROBOT.ordenando) return;
