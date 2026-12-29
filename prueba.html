@@ -336,6 +336,10 @@ main { max-width: 640px; margin: 0 auto; padding: 18px 14px 140px; }
 .tarjeta h2 .cnt { margin-left: auto; }
 .cola { display: flex; align-items: center; gap: 10px; padding: 13px 14px; margin-bottom: 14px; border-radius: 18px; background: #fff3e4; color: #8a4a00; font-size: 13.5px; font-weight: 600; border-left: 4px solid #ff8a3d; }
 .cola button { margin-left: auto; border: 0; border-radius: 11px; padding: 9px 12px; background: #fff; color: #8a4a00; font-weight: 700; font-size: 12.5px; }
+.cola.lista { display: block; }
+.cola .fila { display: flex; align-items: center; gap: 10px; }
+.cola .malo { margin-top: 10px; padding-top: 10px; border-top: 1px dashed #f0c99a; }
+.cola .malo small { display: block; margin: 2px 0 8px; font-weight: 500; overflow-wrap: anywhere; }
 .gps-btn { width: 100%; margin-top: 14px; }
 .ubic { cursor: pointer; }
 .chips.tres button { flex: 1 1 calc(33% - 8px); }
@@ -417,7 +421,12 @@ function ls(k, v) { try { if (v === undefined) { var x = localStorage.getItem('c
 function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
 function hoyISO() { var d = new Date(); return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2); }
 var API = 'https://script.google.com/macros/s/AKfycbyk2qFgd4m8wGrRkVOiWyrBF_m14uFRr_KwEEbq_4gyO04N35NTZMVDTM3e25Bbz8FT/exec';
-function run(fn) { var a = [].slice.call(arguments, 1); return fetch(API, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ fn: fn, args: a }) }).then(function (r) { return r.json(); }).then(function (j) { if (!j.ok) throw new Error(j.e); return j.r; }); }
+function run(fn) { var a = [].slice.call(arguments, 1); return fetch(API, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ fn: fn, args: a }) }).then(function (r) { return r.text(); }).then(function (t) {
+  // x.servidor: el servidor sí contestó. Sin esa marca, el error es de señal.
+  var j, x; try { j = JSON.parse(t); } catch (e) { j = null; }
+  if (j && j.ok) return j.r;
+  x = new Error(j && j.e ? String(j.e) : 'El servidor contestó con un error'); x.servidor = true; x.rechazo = !!j; throw x;
+}); }
 function toast(t) { var el = $('toast'); el.textContent = t; el.classList.add('ver'); clearTimeout(toast._t); toast._t = setTimeout(function () { el.classList.remove('ver'); }, 2600); }
 function iniciales(n) { return String(n || '').split(/\s+/).filter(Boolean).slice(0, 2).map(function (p) { return p[0]; }).join('').toUpperCase(); }
 function tipoActual() { return CFG.tipos.filter(function (x) { return x.k === E.tipo; })[0]; }
@@ -455,8 +464,13 @@ function gpsNuevo(forzar) {
 /* ---------- Inicio ---------- */
 function cargar() {
   pedirGps(false);
-  run('appConfig').then(function (c) { CFG = c; pintarTec(); if (ES_ADMIN) informes(); else if (!ls('tecnico')) pedirTecnico(); else inicio(); enviarCola(); })
-  .catch(function (e) { $('app').innerHTML = '<div class="tarjeta" style="margin-top:-30px"><h2>Sin conexión</h2><p class="sub">No se pudo cargar. Revisa la señal y recarga la página.</p><p class="error">' + esc(e.message || e) + '</p></div>'; });
+  var abierta = false;
+  function abrirApp(c) { if (abierta) return; abierta = true; CFG = c; pintarTec(); if (ES_ADMIN) informes(); else if (!ls('tecnico')) pedirTecnico(); else inicio(); enviarCola(); }
+  // Sin señal (o si tarda más de 8 s) abre con la última lista de tipos que se guardó en el celular.
+  function abrirGuardada() { var g = ls('cfg'); if (g && g.tipos && g.tipos.length) abrirApp(g); return abierta; }
+  setTimeout(abrirGuardada, 8000);
+  run('appConfig').then(function (c) { ls('cfg', c); abrirApp(c); })
+  .catch(function (e) { if (abrirGuardada()) return; $('app').innerHTML = '<div class="tarjeta" style="margin-top:-30px"><h2>Sin conexión</h2><p class="sub">No se pudo cargar. Revisa la señal y recarga la página.</p><p class="error">' + esc(e.message || e) + '</p></div>'; });
 }
 function pintarTec() { var t = ls('tecnico'); $('tec-chip').hidden = !t; $('tec-nom').textContent = t || ''; $('tec-ini').textContent = iniciales(t); }
 function modoInicio(titulo, sub) { $('pasos').hidden = true; $('nav').hidden = true; $('titulo').innerHTML = titulo; $('subtitulo').textContent = sub; window.scrollTo(0, 0); }
@@ -739,30 +753,131 @@ function leerFoto(inp) {
 function quitarFoto(i) { E.fotos.splice(i, 1); pintarFotos(); }
 
 /* ---------- Envío ---------- */
+// Reportes pendientes: viven en IndexedDB (el espacio grande del celular), con sus fotos.
+// 'cola' tiene la ficha liviana para la lista y 'datos' el reporte completo.
+// localStorage (unos 5 MB) solo queda de respaldo si IndexedDB no funciona.
+var Cola = (function () {
+  var bd = null;
+  function abrirBD() {
+    if (bd) return bd;
+    bd = new Promise(function (ok, mal) {
+      // prueba.html usa otra base para que sus reportes nunca salgan de verdad.
+      var r = indexedDB.open(window.MODO_PRUEBA ? 'cic_reportes_prueba' : 'cic_reportes', 1);
+      r.onupgradeneeded = function () { r.result.createObjectStore('cola', { keyPath: 'id' }); r.result.createObjectStore('datos', { keyPath: 'id' }); };
+      r.onsuccess = function () { r.result.onclose = function () { bd = null; }; ok(r.result); };
+      r.onerror = function () { mal(r.error); };
+      setTimeout(function () { mal(new Error('El celular no respondió')); }, 8000);
+    });
+    bd.catch(function () { bd = null; });
+    return bd;
+  }
+  function tx(modo, fn, yaReintento) {
+    return abrirBD().then(function (db) {
+      return new Promise(function (ok, mal) {
+        var t = db.transaction(['cola', 'datos'], modo), q = fn(t);
+        t.oncomplete = function () { ok(q && q.result); };
+        t.onerror = t.onabort = function () { mal(t.error || new Error('No se pudo guardar')); };
+      });
+    }).catch(function (e) {
+      if (yaReintento || !e || e.name !== 'InvalidStateError') throw e;
+      bd = null; return tx(modo, fn, true); // iOS cierra la base cuando la app queda en segundo plano
+    });
+  }
+  function viejos() { return ls('cola') || []; }
+  function sacarViejo(id) { var c = viejos(), n = c.filter(function (d) { return d.id !== id; }); if (n.length !== c.length) ls('cola', n); }
+  function ref(d) { var v = d.v || {}; return v.idvalvula || v.direccion || v.sector || v.municipio || ''; }
+  function ficha(d) { return { id: d.id, tipo: d.tipo, fecha: d.fecha, ref: ref(d), fotos: (d.fotos || []).length, creado: Date.now(), intentos: 0, ultimo: 0, motivo: '' }; }
+  function enBD(d) { return tx('readwrite', function (t) { t.objectStore('datos').put(d); t.objectStore('cola').put(ficha(d)); }); }
+  return {
+    guardar: function (d) {
+      return enBD(d).then(function () { sacarViejo(d.id); }, function (e) {
+        var c = viejos().filter(function (x) { return x.id !== d.id; }); c.push(d);
+        if (!ls('cola', c)) throw e;
+      });
+    },
+    // Pasa a IndexedDB lo que haya en localStorage (versión anterior de la app). Solo lo quita de allá cuando ya quedó guardado acá.
+    mudar: function () {
+      if (window.MODO_PRUEBA) return Promise.resolve();
+      return viejos().reduce(function (p, d) { return p.then(function () { return enBD(d); }).then(function () { sacarViejo(d.id); }); }, Promise.resolve()).catch(function () {});
+    },
+    lista: function () {
+      return tx('readonly', function (t) { return t.objectStore('cola').getAll(); }).catch(function () { return []; }).then(function (l) {
+        var ids = l.map(function (x) { return x.id; });
+        if (!window.MODO_PRUEBA) viejos().forEach(function (d) { if (ids.indexOf(d.id) < 0) l.push(ficha(d)); });
+        return l;
+      });
+    },
+    leer: function (id) {
+      return tx('readonly', function (t) { return t.objectStore('datos').get(id); }).catch(function () { return null; }).then(function (d) {
+        return d || viejos().filter(function (x) { return x.id === id; })[0] || null;
+      });
+    },
+    marcar: function (id, motivo, rechazo) {
+      return tx('readwrite', function (t) {
+        var s = t.objectStore('cola'), q = s.get(id);
+        q.onsuccess = function () { var m = q.result; if (!m) return; m.intentos++; m.ultimo = Date.now(); if (motivo) { m.motivo = motivo; m.rechazo = !!rechazo; } s.put(m); };
+      }).catch(function () {});
+    },
+    borrar: function (id) { sacarViejo(id); return tx('readwrite', function (t) { t.objectStore('cola').delete(id); t.objectStore('datos').delete(id); }).catch(function () {}); }
+  };
+})();
+var EN_CURSO = {}, ENVIADOS = {};
+// Envía un reporte. est: 'ok' enviado, 'no' el servidor no lo recibió, 'red' sin señal, 'ocupado' ya se está enviando.
+function mandar(id, dado) {
+  if (ENVIADOS[id]) return Cola.borrar(id).then(function () { return { est: 'ok' }; });
+  if (EN_CURSO[id]) return Promise.resolve({ est: 'ocupado' });
+  EN_CURSO[id] = true;
+  function va() {
+    return (dado ? Promise.resolve(dado) : Cola.leer(id)).then(function (d) {
+      if (!d) return { est: 'ocupado' }; // otra pestaña ya lo envió
+      return run('appGuardar', d).then(function (r) {
+        ENVIADOS[id] = true;
+        return Cola.borrar(id).then(function () { return { est: 'ok', rf: r && r.rf }; });
+      }, function (e) {
+        var x = e && e.servidor ? { est: 'no', motivo: e.message, rechazo: e.rechazo } : { est: 'red' };
+        return Cola.marcar(id, x.motivo, x.rechazo).then(function () { return x; });
+      });
+    });
+  }
+  // El candado evita que dos pestañas envíen el mismo reporte a la vez.
+  var p = navigator.locks ? navigator.locks.request('cic_' + id, { ifAvailable: true }, function (c) { return c ? va() : { est: 'ocupado' }; }) : va();
+  return p.catch(function () { return { est: 'red' }; }).then(function (x) { delete EN_CURSO[id]; return x; });
+}
 function enviar() {
   var t = tipoActual(), mem = {};
   RECORDAR.forEach(function (r) { if (E.v[r]) mem[r] = E.v[r]; }); ls('mem_' + E.tipo, mem);
   var v = {}; t.campos.forEach(function (c) { v[c[0]] = E.v[c[0]] || ''; });
   ULTIMO = { tipo: E.tipo, v: JSON.parse(JSON.stringify(v)), fecha: E.fecha };
-  var d = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 8), tipo: E.tipo, tecnico: ls('tecnico'), fecha: E.fecha, v: v, foto: null, fotos: E.fotos.slice() };
+  if (!E.id) E.id = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+  var d = { id: E.id, tipo: E.tipo, tecnico: ls('tecnico'), fecha: E.fecha, v: v, foto: null, fotos: E.fotos.slice() };
   $('capa').hidden = false; $('capa-texto').textContent = ''; $('capa-barra').style.width = '15%';
   var paso = setInterval(function () { var b = $('capa-barra'); var w = parseFloat(b.style.width) || 0; if (w < 90) b.style.width = (w + 8) + '%'; }, 400);
-  run('appGuardar', d).then(function (res) { fin(false, res && res.rf); }).catch(function () {
-    var cola = ls('cola') || []; cola.push(d); if (!ls('cola', cola) && d.fotos.length) { d.fotos = []; cola[cola.length - 1] = d; ls('cola', cola); toast('Celular sin espacio: el reporte quedó guardado sin fotos'); }
-    fin(true);
+  // Primero se guarda en el celular y después se envía: si la app se cierra a mitad de envío, no se pierde.
+  Cola.guardar(d).then(function () { return true; }, function () { return false; }).then(function (guardado) {
+    return mandar(d.id, d).then(function (x) {
+      clearInterval(paso); $('capa-barra').style.width = '100%';
+      setTimeout(function () {
+        $('capa').hidden = true;
+        if (x.est !== 'ok' && !guardado) noGuardado(x);
+        else { E.id = null; exito(t.opcion, x.est !== 'ok', x.rf, x.est === 'no' ? x.motivo : '', x.rechazo ? d.id : ''); }
+      }, 350);
+    });
   });
-  function fin(pend, rf) {
-    clearInterval(paso); $('capa-barra').style.width = '100%';
-    setTimeout(function () { $('capa').hidden = true; exito(t.opcion, pend, rf); }, 350);
-  }
 }
-function exito(op, pend, rf) {
+function noGuardado(x) {
+  var v = $('no-guardado'); if (v) v.remove();
+  $('app').insertAdjacentHTML('afterbegin', '<div class="tarjeta" id="no-guardado" style="border:2px solid #d64545"><h2>Este reporte NO se ha guardado</h2>' +
+    '<p class="sub">' + (x.est === 'no' ? 'El servidor no lo recibió: <b>' + esc(x.motivo) + '</b>. Además, el' : 'No hay conexión y el') + ' celular no tiene espacio para guardarlo.</p>' +
+    '<div class="aviso">No cierres la app. Borra videos o fotos viejas del celular, o busca señal, y toca otra vez <b>Enviar reporte</b>. Lo que escribiste y las fotos siguen aquí.</div></div>');
+  window.scrollTo(0, 0);
+}
+function exito(op, pend, rf, motivo, id) {
   $('pasos').hidden = true; $('nav').hidden = true;
-  $('titulo').innerHTML = pend ? 'Guardado en el <span>celular</span>' : '¡Reporte <span>enviado</span>!';
+  $('titulo').innerHTML = motivo ? 'Falta <span>revisarlo</span>' : pend ? 'Guardado en el <span>celular</span>' : '¡Reporte <span>enviado</span>!';
   $('subtitulo').textContent = op;
-  $('app').innerHTML = '<div class="tarjeta exito" style="margin-top:-30px"><div class="check"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round"><path d="m5 12 5 5 9-10"/></svg></div>' +
-    '<h2>' + (pend ? 'Se enviará al volver la señal' : 'Ya quedó en el informe') + '</h2><p class="sub">' + esc(op) + '</p>' + (rf ? '<p class="sub">Registro fotográfico: <b>' + esc(rf) + '</b></p>' : '') +
-    (pend ? '<div class="aviso">No hay conexión. El reporte quedó guardado en este celular y se envía solo cuando vuelva la señal. No borres los datos del navegador.</div>' : '') +
+  $('app').innerHTML = '<div class="tarjeta exito" style="margin-top:-30px"><div class="check"' + (motivo ? ' style="background:#e07a1f"' : '') + '><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round"><path d="' + (motivo ? 'M12 5v9M12 19h.01' : 'm5 12 5 5 9-10') + '"/></svg></div>' +
+    '<h2>' + (motivo ? 'El servidor no lo recibió' : pend ? 'Se enviará al volver la señal' : 'Ya quedó en el informe') + '</h2><p class="sub">' + esc(op) + '</p>' + (rf ? '<p class="sub">Registro fotográfico: <b>' + esc(rf) + '</b></p>' : '') +
+    (motivo ? '<div class="aviso">Motivo: <b>' + esc(motivo) + '</b><br>El reporte quedó guardado en este celular con sus fotos. Los demás reportes siguen saliendo.</div>' + (id ? '<button type="button" class="btn prim total" style="margin-bottom:10px" onclick="corregir(\'' + esc(id) + '\')">Corregir este reporte</button>' : '') : pend ? '<div class="aviso">No hay conexión. El reporte quedó guardado en este celular y se envía solo cuando vuelva la señal. No borres los datos del navegador.</div>' : '') +
     '<button type="button" class="btn prim total" onclick="otroCerca()">' + (E.tipo === 'POLI' ? 'Otra polivalvula cerca' : 'Otro reporte cerca') + '</button>' +
     '<p class="sub" style="margin-top:8px">Copia los datos de este reporte; solo cambias lo nuevo y el GPS se toma de nuevo.</p>' +
     '<button type="button" class="btn sec total" style="margin-top:10px" onclick="abrir(\'' + E.tipo + '\')">Nuevo reporte en blanco</button>' +
@@ -770,15 +885,60 @@ function exito(op, pend, rf) {
   window.scrollTo(0, 0);
 }
 function pintarCola() {
-  var c = ls('cola') || [], b = $('cola-box'); if (!b) return;
-  b.innerHTML = c.length ? '<div class="cola" style="margin-top:-30px;margin-bottom:44px">' + c.length + ' reporte(s) pendiente(s) por enviar<button type="button" onclick="enviarCola(true)">Enviar ahora</button></div>' : '';
+  return Cola.lista().then(function (c) {
+    var b = $('cola-box'); if (!b) return;
+    if (!c.length) { b.innerHTML = ''; return; }
+    var malos = c.filter(function (m) { return m.motivo; }), n = c.length;
+    b.innerHTML = '<div class="cola lista" style="margin-top:0;margin-bottom:44px"><div class="fila"><span>' + n + (n === 1 ? ' reporte pendiente' : ' reportes pendientes') + ' por enviar</span><button type="button" onclick="enviarCola(true)">Enviar ahora</button></div>' +
+      malos.map(function (m) {
+        var t = CFG && CFG.tipos.filter(function (x) { return x.k === m.tipo; })[0];
+        return '<div class="malo">' + esc(t ? t.opcion : m.tipo) + (m.ref ? ' · ' + esc(m.ref) : '') + ' · ' + esc(String(m.fecha || '').split('-').reverse().join('/')) +
+          '<small>No se pudo enviar: ' + esc(m.motivo) + '</small>' + (m.rechazo ? '<button type="button" style="margin-left:0" onclick="corregir(\'' + esc(m.id) + '\')">Corregir</button>' : '') + '</div>';
+      }).join('') + '</div>';
+  });
 }
-var enviando = false;
+// Abre en el formulario un reporte rechazado. Solo si el servidor dijo que no: si el envío se cortó, pudo haber llegado
+// y el servidor ignoraría la corrección por tener el mismo id. Conserva su id: al enviarlo reemplaza al guardado.
+function corregir(id) {
+  if (EN_CURSO[id]) { toast('Ese reporte se está enviando'); return; }
+  Cola.leer(id).then(function (d) {
+    if (EN_CURSO[id]) { toast('Ese reporte se está enviando'); return; }
+    if (!d) { toast('Ese reporte ya se envió'); pintarCola(); return; }
+    if (!abrir(d.tipo)) return;
+    Object.keys(d.v).forEach(function (k) { if (d.v[k] !== '') E.v[k] = d.v[k]; });
+    E.id = d.id; E.fecha = d.fecha; E.fotos = (d.fotos || []).slice(); E.libre = !!d.v.idvalvula;
+    pintar();
+  });
+}
+var enviando = false, ESPERA_MALO = 10 * 60000;
+// Recorre los pendientes uno por uno. Uno que falle no frena a los que siguen.
 function enviarCola(manual) {
-  var c = ls('cola') || []; if (!c.length || enviando) return; enviando = true;
-  run('appGuardar', c[0]).then(function () { var c2 = ls('cola') || []; c2.shift(); ls('cola', c2); enviando = false; pintarCola(); cargarHoy(); enviarCola(); })
-  .catch(function () { enviando = false; pintarCola(); if (manual) toast('Aún no hay conexión'); });
+  if (enviando || window.MODO_PRUEBA) return; enviando = true; manual = manual === true;
+  var bien = 0, mal = 0, sinRed = [];
+  Cola.mudar().then(Cola.lista).then(function (l) {
+    // Los que ya fallaron van de últimos y se reintentan solos cada 10 minutos.
+    l = l.filter(function (m) { return (manual || !m.motivo || Date.now() - m.ultimo > ESPERA_MALO); })
+      .sort(function (a, b) { return a.intentos - b.intentos || a.creado - b.creado; });
+    var seguidos = 0;
+    return l.reduce(function (p, m) {
+      return p.then(function () {
+        if (seguidos >= 2) return; // dos seguidos sin respuesta: no hay señal, se espera
+        if (E.id === m.id) return; // lo están corrigiendo en pantalla
+        return mandar(m.id).then(function (x) {
+          if (x.est === 'ok') bien++; if (x.est === 'no') mal++;
+          if (x.est === 'red') { seguidos++; sinRed.push(m.id); } else if (x.est !== 'ocupado') seguidos = 0;
+        });
+      });
+    }, Promise.resolve());
+  }).then(function () {
+    // Si otros sí salieron, el problema es de ese reporte y no de la señal.
+    if (bien) return Promise.all(sinRed.map(function (id) { return Cola.marcar(id, 'se cortó el envío, aunque otros sí salieron'); }));
+  }).catch(function () {}).then(function () {
+    enviando = false; pintarCola(); if (bien) cargarHoy();
+    if (manual) toast(mal ? 'Hay reportes que el servidor no recibió. Mira el motivo' : sinRed.length ? 'Aún no hay conexión' : bien ? 'Reportes enviados' : 'Enviando…');
+  });
 }
+if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(function () {});
 window.addEventListener('online', function () { enviarCola(); });
 setInterval(enviarCola, 30000);
 var PROMPT = null;
